@@ -134,8 +134,9 @@ def test_key_roundtrip_and_env_precedence(monkeypatch):
     assert ai_assist.resolve_api_key(cfg) == ("sk-test-123", "Einstellungen")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
     assert ai_assist.resolve_api_key(cfg)[0] == "sk-env"
-    # OpenAI-kompatibel liest ANTHROPIC_API_KEY nicht
+    # Andere Anbieter lesen ANTHROPIC_API_KEY nicht
     assert ai_assist.resolve_api_key({**cfg, "ai_provider": "openai"})[0] == "sk-test-123"
+    assert ai_assist.resolve_api_key({**cfg, "ai_provider": "compatible"})[0] == "sk-test-123"
 
 
 def test_build_request_anthropic_shape():
@@ -151,12 +152,12 @@ def test_build_request_anthropic_shape():
     assert "temperature" not in body and "thinking" not in body
 
 
-def test_build_request_openai_local_without_key():
-    url, headers, body = ai_assist.build_request({"ai_provider": "openai", "ai_model": ""}, "hi", "")
+def test_build_request_local_without_key():
+    url, headers, body = ai_assist.build_request({"ai_provider": "local", "ai_model": ""}, "hi", "")
     assert url == "http://localhost:11434/v1/chat/completions"
     assert "authorization" not in headers
     assert body["messages"][0]["role"] == "system"
-    assert body["model"] == ai_assist.DEFAULT_MODELS["openai"]
+    assert body["model"] == ai_assist.DEFAULT_MODELS["local"] == "llama3.2"
 
 
 def test_user_prompt_contains_no_times_or_name():

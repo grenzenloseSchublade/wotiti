@@ -691,14 +691,17 @@ class SettingsDialog:
 
         ai_frame = _section("Übertragen & KI", "KI-Assistent (optional)")
         ai_enabled_var = BooleanVar(value=bool(self.app.config.get("ai_enabled", False)))
-        _prov_labels = {"anthropic": "Anthropic (Claude)", "openai": "OpenAI-kompatibel / lokal (Ollama)"}
+        _prov_labels = ai_assist.PROVIDER_LABELS
         ai_provider_combo = Combobox(
-            ai_frame, font=("MS Sans Serif", 10), width=30, state="readonly", values=list(_prov_labels.values())
+            ai_frame, font=("MS Sans Serif", 10), width=52, state="readonly", values=list(_prov_labels.values())
         )
-        ai_provider_combo.set(
-            _prov_labels.get(self.app.config.get("ai_provider", "anthropic"), _prov_labels["anthropic"])
+        ai_provider_combo.set(_prov_labels[ai_assist.provider_of(self.app.config)])
+        # Leere Adresse = Standard des Anbieters; angezeigt wird der Standard,
+        # gespeichert wieder "" (siehe _ai_config_from_form).
+        ai_url_var = StringVar(
+            value=str(self.app.config.get("ai_base_url", "") or "")
+            or ai_assist.DEFAULT_URLS[ai_assist.provider_of(self.app.config)]
         )
-        ai_url_var = StringVar(value=str(self.app.config.get("ai_base_url", "") or ""))
         ai_model_var = StringVar(value=str(self.app.config.get("ai_model", "") or ""))
         ai_key_var = StringVar(value="")
         # Gespeicherter Schlüssel wird nie angezeigt — nur sein Status.
@@ -716,11 +719,14 @@ class SettingsDialog:
         Label(ai_frame, text="Anbieter:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
         ai_provider_combo.grid(row=1, column=1, columnspan=2, padx=5, pady=2, sticky="w")
         Label(ai_frame, text="Modell:", **lbl).grid(row=2, column=0, sticky="w", pady=2)
-        Entry(ai_frame, textvariable=ai_model_var, width=24, **entry).grid(row=2, column=1, padx=5, pady=2, sticky="w")
-        Label(ai_frame, text="Adresse (leer = Standard):", **lbl).grid(row=3, column=0, sticky="w", pady=2)
-        Entry(ai_frame, textvariable=ai_url_var, width=32, **entry).grid(
-            row=3, column=1, columnspan=2, padx=5, pady=2, sticky="w"
-        )
+        # Editierbar: Vorschläge je Anbieter, eigene Modell-IDs erlaubt.
+        ai_model_combo = Combobox(ai_frame, textvariable=ai_model_var, font=("MS Sans Serif", 10), width=24)
+        ai_model_combo.grid(row=2, column=1, padx=5, pady=2, sticky="w")
+        model_tip = _ToolTip(ai_model_combo, "")
+        Label(ai_frame, text="Adresse:", **lbl).grid(row=3, column=0, sticky="w", pady=2)
+        ai_url_entry = Entry(ai_frame, textvariable=ai_url_var, width=46, **entry)
+        ai_url_entry.grid(row=3, column=1, columnspan=2, padx=5, pady=2, sticky="w")
+        url_tip = _ToolTip(ai_url_entry, "")
         Label(ai_frame, text="API-Schlüssel:", **lbl).grid(row=4, column=0, sticky="w", pady=2)
         key_row = Frame(ai_frame, bg="#C0C0C0")
         key_row.grid(row=4, column=1, columnspan=2, sticky="w", padx=5)
@@ -729,7 +735,8 @@ class SettingsDialog:
         key_status.grid(row=5, column=0, columnspan=3, sticky="w")
 
         def _key_status_text():
-            env_key, src = ai_assist.resolve_api_key({"ai_provider": _provider(), "ai_api_key": ""})
+            prov = _provider()
+            env_key, src = ai_assist.resolve_api_key({"ai_provider": prov, "ai_api_key": ""})
             if env_key:
                 return f"Schlüssel kommt aus {src.removeprefix('Umgebungsvariable ')} (Umgebungsvariable)."
             if ai_key_var.get().strip():
@@ -739,9 +746,9 @@ class SettingsDialog:
                     return "Gespeicherter Schlüssel ist hier nicht lesbar (anderes Konto/Rechner) — bitte neu eingeben."
                 how = "verschlüsselt (Windows-Konto)" if key_state["stored"].startswith("dpapi:") else "unverschlüsselt"
                 return f"Schlüssel gespeichert — {how}."
-            if _provider() == "openai":
+            if prov == "local":
                 return "Lokale Modelle (Ollama/LM Studio) brauchen keinen Schlüssel."
-            return "Kein Schlüssel hinterlegt."
+            return "Kein Schlüssel hinterlegt — dieser Anbieter braucht einen."
 
         def _refresh_key_status(*_a):
             key_status.config(text=_key_status_text())
@@ -754,19 +761,50 @@ class SettingsDialog:
         Button(key_row, text="Entfernen", command=_clear_key, **btn).pack(side="left", padx=(4, 0))
         ai_key_var.trace_add("write", _refresh_key_status)
 
+        _url_tips = {
+            "anthropic": "Standard: " + ai_assist.ANTHROPIC_URL,
+            "openai": "Standard: " + ai_assist.OPENAI_URL,
+            "compatible": (
+                "Basis-Adresse des Dienstes (OpenAI-Format), z. B.\n"
+                "  Mistral:    https://api.mistral.ai/v1\n"
+                "  Gemini:     https://generativelanguage.googleapis.com/v1beta/openai\n"
+                "  OpenRouter: https://openrouter.ai/api/v1\n"
+                "Azure OpenAI wird nicht unterstützt."
+            ),
+            "local": "Ollama: http://localhost:11434/v1 · LM Studio: http://localhost:1234/v1",
+        }
+        _model_tips = {
+            "compatible": (
+                "Modell-ID des Dienstes, z. B. mistral-small-latest,\n"
+                "gemini-2.5-flash oder bei OpenRouter anbieter/modell."
+            ),
+            "local": "Name des installierten Modells (ollama list).",
+        }
+
         def _on_provider(_e=None):
             prov = _provider()
-            # Modell-Vorschlag nur tauschen, wenn noch der Default des anderen Anbieters drinsteht.
-            if ai_model_var.get().strip() in ("", *ai_assist.DEFAULT_MODELS.values()):
+            ai_model_combo.config(values=list(ai_assist.MODEL_SUGGESTIONS[prov]))
+            model_tip.set_text(_model_tips.get(prov, "Vorschläge in der Liste — eigene Modell-ID möglich."))
+            url_tip.set_text(_url_tips[prov])
+            # Modell/Adresse nur tauschen, wenn noch ein Standard (oder nichts) drinsteht.
+            known_models = {m for ms in ai_assist.MODEL_SUGGESTIONS.values() for m in ms}
+            if ai_model_var.get().strip() in ("", *known_models):
                 ai_model_var.set(ai_assist.DEFAULT_MODELS[prov])
+            if ai_url_var.get().strip().rstrip("/") in ("", *ai_assist.DEFAULT_URLS.values()):
+                ai_url_var.set(ai_assist.DEFAULT_URLS[prov])
             _refresh_key_status()
 
         ai_provider_combo.bind("<<ComboboxSelected>>", _on_provider)
+        # Erstbefüllung ohne Werte-Tausch (gespeichertes Modell bleibt).
+        ai_model_combo.config(values=list(ai_assist.MODEL_SUGGESTIONS[_provider()]))
+        model_tip.set_text(_model_tips.get(_provider(), "Vorschläge in der Liste — eigene Modell-ID möglich."))
+        url_tip.set_text(_url_tips[_provider()])
         _refresh_key_status()
         _ToolTip(
             key_row,
             "Wird nicht im Klartext gespeichert: unter Windows an Ihr Benutzerkonto gebunden\n"
-            "verschlüsselt (DPAPI). Alternativ Umgebungsvariable WOTITI_AI_KEY / ANTHROPIC_API_KEY.",
+            "verschlüsselt (DPAPI). Alternativ Umgebungsvariable WOTITI_AI_KEY\n"
+            "(bzw. ANTHROPIC_API_KEY / OPENAI_API_KEY beim jeweiligen Anbieter).",
         )
 
         def _test_ai():
@@ -795,13 +833,17 @@ class SettingsDialog:
         ).grid(row=6, column=1, columnspan=2, sticky="w", padx=5, pady=(4, 0))
 
         def _ai_config_from_form() -> dict | None:
+            prov = _provider()
             new_key = ai_key_var.get().strip()
             stored = "" if key_state["clear"] else key_state["stored"]
+            url = ai_url_var.get().strip()
+            if url.rstrip("/") == ai_assist.DEFAULT_URLS[prov]:
+                url = ""  # Standard nicht festschreiben
             return {
                 "ai_enabled": bool(ai_enabled_var.get()),
-                "ai_provider": _provider(),
-                "ai_base_url": ai_url_var.get().strip(),
-                "ai_model": ai_model_var.get().strip() or ai_assist.DEFAULT_MODELS[_provider()],
+                "ai_provider": prov,
+                "ai_base_url": url,
+                "ai_model": ai_model_var.get().strip() or ai_assist.DEFAULT_MODELS[prov],
                 "ai_api_key": ai_assist.protect_key(new_key) if new_key else stored,
             }
 
