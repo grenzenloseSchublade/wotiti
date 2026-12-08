@@ -15,6 +15,10 @@ from functools import lru_cache
 from tkinter import Tk, filedialog
 from typing import TYPE_CHECKING, TypedDict
 
+from ai_assist import DEFAULT_MODELS as AI_DEFAULT_MODELS
+from ai_assist import PROVIDERS as AI_PROVIDERS
+from ai_assist import is_local_address
+
 if TYPE_CHECKING:  # nur für Annotations — Laufzeit-Import bleibt lazy
     import polars as pl
 
@@ -108,7 +112,7 @@ def _system_user_name() -> str:
 # Sollstunden je Wochentag (Mo–So) — Default 40-h-Woche.
 DEFAULT_TARGET_HOURS = [8.0, 8.0, 8.0, 8.0, 8.0, 0.0, 0.0]
 TRANSFER_ROUND_STEPS = (0, 5, 6, 10, 15, 30)
-AI_PROVIDERS = ("anthropic", "openai")
+# KI-Anbieter: siehe ai_assist.PROVIDERS ("anthropic", "openai", "compatible", "local").
 
 DEFAULT_CONFIG = {
     "database_path": DATABASE_PATH,
@@ -175,6 +179,9 @@ DEFAULT_CONFIG = {
     "ai_base_url": "",
     "ai_model": "claude-haiku-5-5",
     "ai_api_key": "",
+    # Schema der Anbieter-Werte: 1 = alt ("openai" hieß »OpenAI-kompatibel /
+    # lokal«), 2 = vier Anbieter. load_config setzt fehlend → 1 (Migration).
+    "ai_provider_version": 2,
 }
 
 
@@ -322,10 +329,15 @@ def _validate_config(cfg: dict) -> dict:
     for key in ("default_project", "last_project", "backup_dir", "ai_base_url", "ai_api_key", "remind_window"):
         if not isinstance(out.get(key), str):
             out[key] = DEFAULT_CONFIG[key]
-    if not isinstance(out.get("ai_model"), str) or not out["ai_model"].strip():
-        out["ai_model"] = DEFAULT_CONFIG["ai_model"]
+    # Direkt übergebene Dicts ohne Marker gelten ebenfalls als alt.
+    if out.get("ai_provider_version") != 2:
+        out["ai_provider"] = _migrate_ai_provider(out.get("ai_provider"), out.get("ai_base_url", ""))
+        out["ai_provider_version"] = 2
     if out.get("ai_provider") not in AI_PROVIDERS:
         out["ai_provider"] = DEFAULT_CONFIG["ai_provider"]
+    if not isinstance(out.get("ai_model"), str) or not out["ai_model"].strip():
+        # Leer nur bei »Andere« (kein sinnvoller Standard) — Nutzer trägt es ein.
+        out["ai_model"] = AI_DEFAULT_MODELS[out["ai_provider"]]
     if out.get("transfer_round_minutes") not in TRANSFER_ROUND_STEPS:
         out["transfer_round_minutes"] = 0
     if out.get("transfer_round_mode") not in ("nearest", "up"):
@@ -358,6 +370,23 @@ def _validate_config(cfg: dict) -> dict:
     return out
 
 
+def _migrate_ai_provider(provider, base_url) -> str:
+    """Alt-Wert ``"openai"`` (= »OpenAI-kompatibel / lokal«) auf die neuen Anbieter abbilden.
+
+    Leere Adresse, localhost oder privates Netz → ``local`` (kein Schlüssel
+    nötig, Adresse bleibt), ``api.openai.com`` → ``openai``, sonst
+    ``compatible``. Andere Werte bleiben unverändert.
+    """
+    if provider != "openai":
+        return provider
+    url = base_url if isinstance(base_url, str) else ""
+    if is_local_address(url):
+        return "local"
+    if "api.openai.com" in url.lower():
+        return "openai"
+    return "compatible"
+
+
 def _coerce_target_hours(value) -> list[float]:
     """Sollstunden-Liste (7 Werte, 0–24 h) prüfen; sonst Default."""
     try:
@@ -383,6 +412,8 @@ def load_config() -> dict:
             # mutable Defaults (project_colors) nie in die zurückgegebene
             # Config aliast werden — sonst vergiften spätere Mutationen
             # (WeekView-Farbzuweisung) DEFAULT_CONFIG prozessweit.
+            # Alt-Config ohne Schema-Marker → Anbieter-Migration (_validate_config).
+            cfg.setdefault("ai_provider_version", 1)
             for key, value in DEFAULT_CONFIG.items():
                 cfg.setdefault(key, copy.deepcopy(value))
             return _validate_config(cfg)

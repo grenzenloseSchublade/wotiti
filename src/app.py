@@ -1100,6 +1100,21 @@ class App:
         conn = self.db_conn
         AiTextDialog(self, project, note, dur, lambda text: self._apply_ai_note(project, day, text, conn=conn))
 
+    def open_forecast_view(self) -> None:
+        """Extras › Wochenprognose (ein Fenster, wird wiederverwendet)."""
+        from forecast_view import ForecastDialog  # noqa: PLC0415 — erst bei Bedarf laden
+
+        if not self.db_conn:
+            self._warn_no_database()
+            return
+        dlg = getattr(self, "_forecast_dialog", None)
+        if dlg is not None and dlg.win.winfo_exists():
+            dlg.render()
+            dlg.win.deiconify()
+            dlg.win.lift()
+            return
+        self._forecast_dialog = ForecastDialog(self)
+
     def _sync_ai_menu(self) -> None:
         """KI-Menüeintrag nur bei eingeschaltetem Assistenten aktiv."""
         state = "normal" if self.config.get("ai_enabled") else "disabled"
@@ -1345,6 +1360,7 @@ class App:
         extras_menu.add_command(label="Projekt umbenennen...", command=lambda: self._rename_project_dialog())
         extras_menu.add_command(label="Buchungstext formulieren (KI)...", command=lambda: self.open_ai_dialog())
         self._ai_menu_index = 2
+        extras_menu.add_command(label="Wochenprognose...", command=self.open_forecast_view)
         extras_menu.add_command(label="Einstellungen…", command=self.open_settings)
         menubar.add_cascade(label="Extras", menu=extras_menu)
         # Referenz für open_stats_dashboard: Eintrag während des Lazy-Starts

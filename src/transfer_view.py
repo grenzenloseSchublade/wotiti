@@ -291,9 +291,13 @@ class AiTextDialog:
         ).pack(anchor="w", padx=8)
         self.kw.bind("<KeyRelease>", lambda _e: self._update_preview())
 
-        Label(win, text=f"Wird gesendet an {endpoint}:", bg=_BG, fg="#404040", font=("MS Sans Serif", 8)).pack(
-            anchor="w", padx=8, pady=(6, 0)
-        )
+        Label(
+            win,
+            text=f"Wird gesendet an {endpoint or '(keine Adresse)'}:",
+            bg=_BG,
+            fg="#404040",
+            font=("MS Sans Serif", 8),
+        ).pack(anchor="w", padx=8, pady=(6, 0))
         self.preview = Text(win, height=5, width=52, wrap="word", font=("Courier New", 8), bg="#E8E8E8", fg="#404040")
         self.preview.pack(fill="x", padx=8)
         self._update_preview()
@@ -313,8 +317,9 @@ class AiTextDialog:
         Button(bar, text="Schließen", command=win.destroy, **_BTN).pack(side="right")
         self.status = Label(win, text="", bg=_BG, fg="#404040", font=("MS Sans Serif", 8), anchor="w")
         self.status.pack(fill="x", padx=8, pady=(0, 6))
-        if cfg.get("ai_provider") == "anthropic" and not ai_assist.resolve_api_key(cfg)[0]:
-            self.status.config(text="Kein API-Schlüssel hinterlegt (Einstellungen › KI).", fg="#B00020")
+        problem = ai_assist.config_problem(cfg)
+        if problem:
+            self.status.config(text=problem, fg="#B00020")
             self.btn_send.config(state="disabled")
 
         win.update_idletasks()
