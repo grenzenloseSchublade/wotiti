@@ -1,109 +1,123 @@
-"""Wochen-Kachel („Zeitmaschine"): 7-Tage-Übersicht mit projektweise gefärbten Balken.
+"""Wochen-Kachel („Zeitmaschine"): Kalenderwoche mit projektweise gefärbten Balken.
 
 Aus ``app.py`` extrahiert; hält eine Back-Referenz auf die App für DB-Verbindung,
 Config, Formatierung und Refresh-Hooks. Die Kachel überlagert per ``place()``
-den Listbox-Bereich und wird über den „Woche ›"/„‹ Timer"-Link umgeschaltet.
+die Tagesliste und wird über den „Woche ›"/„‹ Tag"-Link umgeschaltet. Ein
+Umschalter „Woche | Monat" zeigt statt der Woche die Monatsübersicht
+(``month_view.MonthView``) im selben Bereich.
 """
 
 import logging
-import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from tkinter import Button, Frame, Label, messagebox
+from tkinter import font as tkfont
 
-from db_helper import (
-    compute_last_n_days_hours,
-    compute_last_n_days_hours_by_project,
-    get_daily_meta_for_range,
-    set_daily_transferred_bulk,
+from db_helper import get_daily_meta_for_range, set_daily_transferred_bulk
+from month_view import (
+    GREEN,
+    MONTHS_DE,
+    RED,
+    MonthView,
+    attach_tip,
+    effective_target,
+    fit_count,
+    fmt_signed_hm,
+    load_rounded_hours,
+    safe_winfo_containing,
+    text_width,
 )
 from ui_widgets import WEEK_PROJECT_COLORS, _ToolTip, resolve_project_color
-from utils import fmt_hours_hm, is_holiday, round_hours_to_minutes, save_config, target_hours_for
+from utils import fmt_hours_hm, is_holiday, parse_ui_date, save_config
 
 logger = logging.getLogger(__name__)
 
+_WDAY_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+_BG = "#C0C0C0"
+
+
+class _CellTip(_ToolTip):
+    """Tages-Tooltip, der schweigt, solange der Zeiger über einem Kind-Widget
+    mit eigenem Tooltip (Balken-Segment) steht — sonst öffneten sich beim
+    direkten Hineinfahren auf ein Segment zwei Tooltips gleichzeitig (die
+    Zelle erhält dabei ebenfalls ein <Enter>)."""
+
+    def __init__(self, widget):
+        super().__init__(widget, "")
+        self.blockers: set[str] = set()
+
+    def _show(self, _event=None):
+        under = safe_winfo_containing(self._widget)
+        if under is not None and str(under) in self.blockers:
+            self._after_id = None
+            return
+        super()._show(_event)
+
 
 class WeekView:
-    """Baut und rendert die Wochen-Kachel; initial verborgen."""
+    """Baut und rendert die Wochen-Kachel (Modus Woche/Monat); initial verborgen."""
 
     def __init__(self, app, parent: Frame):
         self.app = app
         self.active = False
+        self.mode = "week"  # "week" | "month"
         self.offset = 0  # Tages-Offset in 7er-Schritten, 0 = aktuelle Woche
-        self.all_projects = True
+        self.month_offset = 0  # Monate zurück, 0 = aktueller Monat
+        # Legenden-Filter: None = alle Projekte, sonst nur dieses Projekt.
+        self.filter_project: str | None = None
 
-        self.frame = Frame(parent, bg="#C0C0C0", border=2, relief="sunken", padx=5, pady=5)
+        self.frame = Frame(parent, bg=_BG, border=2, relief="sunken", padx=5, pady=5)
         # Per place() über die Listbox gelegt: nimmt exakt 100% des
         # db_content_frame ein, ohne die Grid-Größe zu beeinflussen.
         # place()-Widgets liegen immer über grid()-Widgets (plattformsicher).
         self.frame.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         self.frame.place_forget()  # initial verborgen
+        self.frame.grid_columnconfigure(0, weight=1)
+        self.frame.grid_rowconfigure(1, weight=1)
 
-        # Navigationszeile: ‹ Titel › (zentriert)
-        nav_frame = Frame(self.frame, bg="#C0C0C0")
-        nav_frame.grid(row=0, column=0, columnspan=7, sticky="ew", padx=4, pady=(0, 2))
+        # Navigationszeile: ‹ Titel › (zentriert), rechts „✓ Woche" + Woche|Monat.
+        nav_frame = Frame(self.frame, bg=_BG)
+        nav_frame.grid(row=0, column=0, sticky="ew", padx=4, pady=(0, 2))
 
-        nav_inner = Frame(nav_frame, bg="#C0C0C0")
-        nav_inner.pack(expand=True)
+        nav_inner = Frame(nav_frame, bg=_BG)
+        nav_inner.pack(side="left", expand=True)
 
-        self._btn_back = Button(
-            nav_inner,
-            text="‹",
-            command=self.scroll_back,
-            bg="#C0C0C0",
-            fg="#000080",
-            font=("MS Sans Serif", 10, "bold"),
-            relief="flat",
-            borderwidth=0,
-            cursor="hand2",
-            width=4,
-        )
+        nav_btn = {
+            "bg": _BG,
+            "fg": "#000080",
+            "font": ("MS Sans Serif", 10, "bold"),
+            "relief": "flat",
+            "borderwidth": 0,
+            "cursor": "hand2",
+            "width": 4,
+        }
+        self._btn_back = Button(nav_inner, text="‹", command=self.scroll_back, **nav_btn)
         self._btn_back.pack(side="left")
-        _ToolTip(self._btn_back, "Eine Woche zurück")
+        self._back_tip = _ToolTip(self._btn_back, "Eine Woche zurück")
 
         self._title_label = Label(
-            nav_inner,
-            text="Zeitmaschine",
-            bg="#C0C0C0",
-            fg="#000080",
-            font=("MS Sans Serif", 10, "bold"),
-            cursor="hand2",
+            nav_inner, text="Zeitmaschine", bg=_BG, fg="#000080", font=("MS Sans Serif", 10, "bold"), cursor="hand2"
         )
         self._title_label.pack(side="left", padx=4)
-        # Klick auf den Titel springt zur aktuellen Woche zurück — gleicher
-        # klickbarer-Label-Stil wie die Tagessummen in den Zellen.
+        # Klick auf den Titel springt zur aktuellen Woche bzw. zum aktuellen Monat.
         self._title_label.bind("<Button-1>", lambda _e: self.jump_to_current())
-        _ToolTip(self._title_label, "Klick: zurück zur aktuellen Woche")
+        self._title_tip = _ToolTip(self._title_label, "Klick: zurück zur aktuellen Woche")
 
-        self._btn_forward = Button(
-            nav_inner,
-            text="›",
-            command=self.scroll_forward,
-            bg="#C0C0C0",
-            fg="#000080",
-            font=("MS Sans Serif", 10, "bold"),
-            relief="flat",
-            borderwidth=0,
-            cursor="hand2",
-            width=4,
-        )
+        self._btn_forward = Button(nav_inner, text="›", command=self.scroll_forward, **nav_btn)
         self._btn_forward.pack(side="left")
         self._btn_forward.configure(state="disabled")
-        _ToolTip(self._btn_forward, "Eine Woche vor (bis zur aktuellen)")
+        self._forward_tip = _ToolTip(self._btn_forward, "Eine Woche vor (bis zur aktuellen)")
 
-        # Umschalter "Alle Projekte" / "Nur aktuelles" (rechts in der Navizeile).
-        self._btn_mode = Button(
-            nav_frame,
-            text="Nur aktuelles",
-            command=self.toggle_mode,
-            bg="#C0C0C0",
-            fg="#666666",
-            font=("MS Sans Serif", 8),
-            relief="flat",
-            borderwidth=0,
-            cursor="hand2",
-        )
-        self._btn_mode.pack(side="right")
-        _ToolTip(self._btn_mode, "Zwischen allen Projekten und nur dem gewählten Projekt umschalten")
+        # Umschalter „Woche | Monat" (rechts in der Navizeile).
+        link = {"bg": _BG, "relief": "flat", "borderwidth": 0, "cursor": "hand2", "padx": 0, "pady": 0}
+        mode_frame = Frame(nav_frame, bg=_BG)
+        mode_frame.pack(side="right")
+        self._btn_week_mode = Button(mode_frame, text="Woche", command=lambda: self.set_mode("week"), **link)
+        self._btn_week_mode.pack(side="left")
+        Label(mode_frame, text="|", bg=_BG, fg="#888888", font=("MS Sans Serif", 8)).pack(side="left", padx=2)
+        self._btn_month_mode = Button(mode_frame, text="Monat", command=lambda: self.set_mode("month"), **link)
+        self._btn_month_mode.pack(side="left")
+        _ToolTip(self._btn_week_mode, "Kalenderwoche: Balken je Projekt und Tag")
+        _ToolTip(self._btn_month_mode, "Monatsübersicht: Soll/Saldo, Gleitzeit, fehlende Tage")
 
         # „✓ Woche": markiert alle sichtbaren (Projekt, Tag)-Einträge der Woche
         # als übertragen; wenn schon alles übertragen ist, wird zu „↺ Woche"
@@ -114,7 +128,7 @@ class WeekView:
             nav_frame,
             text="✓ Woche",
             command=self._on_week_transfer,
-            bg="#C0C0C0",
+            bg=_BG,
             fg="#666666",
             font=("MS Sans Serif", 8),
             relief="flat",
@@ -122,45 +136,65 @@ class WeekView:
             cursor="hand2",
             state="disabled",
         )
-        self._btn_transfer.pack(side="right", padx=(0, 8))
-        btn_view = Button(
-            nav_frame,
-            text="Übertragen...",
-            command=lambda: self.app.open_transfer_view(),
-            bg="#C0C0C0",
-            fg="#000080",
-            font=("MS Sans Serif", 8),
-            relief="flat",
-            borderwidth=0,
-            cursor="hand2",
-        )
-        btn_view.pack(side="left")
-        _ToolTip(btn_view, "Tagesweise Übersicht zum Abtippen/Kopieren ins Firmensystem (Strg+U)")
-        _ToolTip(
-            self._btn_transfer,
-            "Alle Zeiten dieser Woche als »ins Firmensystem übertragen« markieren bzw. zurücksetzen",
-        )
+        self._btn_transfer.pack(side="right", padx=(0, 10))
+        self._transfer_tip = _ToolTip(self._btn_transfer, "")
         # Sichtbare (Projekt, ISO-Tag)-Paare der aktuell gerenderten Woche +
         # deren KW; wird in refresh() gepflegt und vom Wochen-Button genutzt.
         self._week_items: list[tuple[str, str]] = []
         self._week_kw = 0
 
+        # ── Wochen-Körper: 7 Tageszellen, Legende, Summenzeile ──
+        # pack-Reihenfolge = Priorität bei wenig Höhe: Summenzeile, dann
+        # Legende; die Tageszellen schrumpfen zuerst.
+        self._week_body = Frame(self.frame, bg=_BG)
+        self._week_body.grid(row=1, column=0, sticky="nsew")
+        # Summenzeile Σ · Soll · Saldo (rechtsbündig, eigene Zeile).
+        self._summary_frame = Frame(self._week_body, bg=_BG)
+        self._summary_frame.pack(side="bottom", fill="x", padx=4)
+        # Legende (Projekt-Farben + Wochensummen, klickbar = Filter).
+        self._legend_frame = Frame(self._week_body, bg=_BG)
+        self._legend_frame.pack(side="bottom", fill="x", padx=4, pady=(2, 0))
+        cells_frame = Frame(self._week_body, bg=_BG)
+        cells_frame.pack(side="top", fill="both", expand=True)
+        cells_frame.grid_rowconfigure(0, weight=1)
+
         self._day_frames: list[Frame] = []
         for col in range(7):
-            self.frame.grid_columnconfigure(col, weight=1, uniform="weekday")
-            cell = Frame(self.frame, bg="#C0C0C0")
-            cell.grid(row=1, column=col, sticky="nsew", padx=2)
+            cells_frame.grid_columnconfigure(col, weight=1, uniform="weekday")
+            cell = Frame(cells_frame, bg=_BG)
+            cell.grid(row=0, column=col, sticky="nsew", padx=2)
+            # Klick irgendwo in die Zelle → Übertragen-Ansicht dieses Tages.
+            # Einmalig gebunden (persistente Zelle); Kinder binden pro Refresh.
+            cell.bind("<Button-1>", lambda _e, c=col: self._on_cell_click(c))
             self._day_frames.append(cell)
-        self.frame.grid_rowconfigure(1, weight=1)
+        # Datum je Zelle (None = nicht klickbar, z. B. Zukunft).
+        self._cell_dates: list[date | None] = [None] * 7
 
         # Ein wiederverwendbarer Tooltip je (persistenter) Tageszelle. Bei jedem
         # Refresh nur den Text tauschen — neue _ToolTip-Instanzen würden ihre
         # add="+"-Bindings auf den langlebigen Zellen unbegrenzt akkumulieren.
-        self._cell_tips = [_ToolTip(cell, "") for cell in self._day_frames]
+        self._cell_tips = [_CellTip(cell) for cell in self._day_frames]
+        self._seg_tips: list[_ToolTip] = []
 
-        # Legende für die Projekt-Farben (wird in refresh() gefüllt).
-        self._legend_frame = Frame(self.frame, bg="#C0C0C0")
-        self._legend_frame.grid(row=2, column=0, columnspan=7, sticky="ew", padx=4, pady=(2, 0))
+        self._legend_font = tkfont.Font(font=("MS Sans Serif", 8, "bold"))
+
+        # ── Monats-Körper ──
+        self.month_view = MonthView(self, self.frame)
+        self.month_view.frame.grid(row=1, column=0, sticky="nsew")
+        self.month_view.frame.grid_remove()
+
+        self._update_mode_buttons()
+        # Breitenabhängige Kürzung der Legende: bei Größenänderung neu rendern.
+        self._last_width = 0
+        self._resize_after: str | None = None
+        self.frame.bind("<Configure>", self._on_configure, add="+")
+
+    # ------------------------------------------------------------------
+    # Kompatibilität (App-Property _week_all_projects)
+    # ------------------------------------------------------------------
+    @property
+    def all_projects(self) -> bool:
+        return self.filter_project is None
 
     # ------------------------------------------------------------------
     # Sichtbarkeit + Navigation
@@ -169,61 +203,165 @@ class WeekView:
         self.active = True
         # place() über Listbox — 100% Größe, plattformsicher.
         self.frame.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        # Breite für die Legenden-Kürzung schon beim ersten Render kennen —
+        # und den folgenden <Configure> nicht als Größenänderung werten.
+        self.frame.update_idletasks()
+        self._last_width = self.frame.winfo_width()
         self.refresh()
 
     def hide(self) -> None:
         self.active = False
         self.frame.place_forget()
 
-    def toggle_mode(self) -> None:
-        """Schaltet zwischen "alle Projekte" und "nur aktuelles Projekt" um."""
-        self.all_projects = not self.all_projects
-        self._btn_mode.configure(text="Nur aktuelles" if self.all_projects else "Alle Projekte")
-        self.refresh()
+    def content_width(self) -> int:
+        """Nutzbare Breite für Legende/Fußzeilen (Pixel; <= 1 = noch kein Layout).
+
+        Gemessen am per place() gesetzten Kachel-Frame — die Grid-Kinder können
+        breiter gemeldet werden, als sichtbar ist (Inhalt treibt reqwidth).
+        """
+        width = self.frame.winfo_width()
+        return width - 2 * (2 + 5 + 4) if width > 1 else width
+
+    def _on_configure(self, event) -> None:
+        if not self.active or abs(event.width - self._last_width) < 8:
+            return
+        self._last_width = event.width
+        if self._resize_after is not None:
+            self.frame.after_cancel(self._resize_after)
+        self._resize_after = self.frame.after(200, self._refresh_after_resize)
+
+    def _refresh_after_resize(self) -> None:
+        self._resize_after = None
+        if self.active:
+            self.refresh()
+
+    def set_mode(self, mode: str, refresh: bool = True) -> None:
+        """Schaltet zwischen Woche und Monat um."""
+        if mode not in ("week", "month") or mode == self.mode:
+            return
+        self.mode = mode
+        if mode == "month":
+            self._week_body.grid_remove()
+            self.month_view.frame.grid()
+            self._btn_transfer.pack_forget()
+        else:
+            self.month_view.frame.grid_remove()
+            self._week_body.grid()
+            self._btn_transfer.pack(side="right", padx=(0, 10))
+        self._update_mode_buttons()
+        if refresh and self.active:
+            self.refresh()
+
+    def _update_mode_buttons(self) -> None:
+        on = {"fg": "#000000", "font": ("MS Sans Serif", 8, "bold")}
+        off = {"fg": "#000080", "font": ("MS Sans Serif", 8, "underline")}
+        self._btn_week_mode.configure(**(on if self.mode == "week" else off))
+        self._btn_month_mode.configure(**(on if self.mode == "month" else off))
+        if self.mode == "month":
+            self._back_tip.set_text("Einen Monat zurück")
+            self._forward_tip.set_text("Einen Monat vor (bis zum aktuellen)")
+            self._title_tip.set_text("Klick: zurück zum aktuellen Monat")
+        else:
+            self._back_tip.set_text("Eine Woche zurück (Datum wandert mit)")
+            self._forward_tip.set_text("Eine Woche vor (bis zur aktuellen; Datum wandert mit)")
+            self._title_tip.set_text("Klick: zurück zur aktuellen Woche")
 
     def scroll_back(self) -> None:
-        """Scrollt die Wochenansicht 7 Tage in die Vergangenheit."""
-        self.offset -= 7
-        self.refresh()
+        """‹: eine Woche (bzw. einen Monat) in die Vergangenheit."""
+        if self.mode == "month":
+            self.month_offset -= 1
+            self.refresh()
+            return
+        self._goto_offset(self.offset - 7)
 
     def scroll_forward(self) -> None:
-        """Scrollt die Wochenansicht 7 Tage Richtung Gegenwart."""
-        self.offset = min(self.offset + 7, 0)
-        self.refresh()
+        """›: eine Woche (bzw. einen Monat) Richtung Gegenwart, nie in die Zukunft."""
+        if self.mode == "month":
+            if self.month_offset < 0:
+                self.month_offset += 1
+                self.refresh()
+            return
+        self._goto_offset(min(self.offset + 7, 0))
+
+    def jump_to_current(self) -> None:
+        """Springt zur aktuellen Woche bzw. zum aktuellen Monat (Klick auf den Titel)."""
+        if self.mode == "month":
+            if self.month_offset != 0:
+                self.month_offset = 0
+                self.refresh()
+            return
+        if self.offset != 0:
+            self._goto_offset(0)
+
+    def show_week_of(self, d: date) -> None:
+        """Wechselt in den Wochenmodus und zeigt die ISO-Woche von ``d``."""
+        today = datetime.now().date()
+        this_monday = today - timedelta(days=today.weekday())
+        offset = min(0, ((d - timedelta(days=d.weekday())) - this_monday).days)
+        self.set_mode("week", refresh=False)
+        self._goto_offset(offset, force_refresh=True)
+
+    def _goto_offset(self, new_offset: int, force_refresh: bool = False) -> None:
+        """Woche wechseln und das Datumsfeld mitziehen (gleicher Wochentag,
+        höchstens heute) — so zeigen Woche, Tagesliste und Statusleiste immer
+        dieselbe KW."""
+        if new_offset == self.offset and not force_refresh:
+            return
+        self.offset = new_offset
+        app = self.app
+        today = datetime.now().date()
+        current = parse_ui_date(app.date_entry.get()) or today
+        monday = today - timedelta(days=today.weekday()) + timedelta(days=new_offset)
+        target = min(monday + timedelta(days=current.weekday()), today)
+        # set_view_date läuft über den regulären Datumspfad (_on_date_changed →
+        # sync_to_date + _force_date_refresh, das die sichtbare Kachel neu zeichnet).
+        if not app.set_view_date(target) or not self.active:
+            self.refresh()
 
     def sync_to_date(self, d) -> bool:
-        """Zeigt die ISO-Woche, die ``d`` enthält (Zukunft → aktuelle Woche).
+        """Zeigt die ISO-Woche bzw. den Monat, der ``d`` enthält (Zukunft → aktuell).
 
         Hält Wochenansicht und Datumsfeld zusammen: wer im Hauptfenster auf
         den 26.05. springt, sieht beim Öffnen der Woche KW 22 statt der
-        aktuellen. Rückgabe: True, wenn sich der Offset geändert hat.
+        aktuellen. Rückgabe: True, wenn sich Woche oder Monat geändert hat.
         """
         today = datetime.now().date()
         this_monday = today - timedelta(days=today.weekday())
         target_monday = d - timedelta(days=d.weekday())
         new_offset = min(0, (target_monday - this_monday).days)
-        if new_offset == self.offset:
-            return False
+        new_month = min(0, (d.year * 12 + d.month) - (today.year * 12 + today.month))
+        changed = new_offset != self.offset or new_month != self.month_offset
         self.offset = new_offset
-        return True
+        self.month_offset = new_month
+        return changed
 
-    def jump_to_current(self) -> None:
-        """Springt direkt zur aktuellen Woche zurück (Klick auf den Titel)."""
-        if self.offset == 0:
-            return
-        self.offset = 0
+    def shows_current(self) -> bool:
+        """True, wenn die angezeigte Woche/der Monat heute enthält (Live-Refresh)."""
+        return (self.month_offset if self.mode == "month" else self.offset) == 0
+
+    def _shown_month(self) -> tuple[int, int]:
+        today = datetime.now().date()
+        idx = today.year * 12 + (today.month - 1) + self.month_offset
+        return idx // 12, idx % 12 + 1
+
+    # ------------------------------------------------------------------
+    # Filter (Klick auf ein Projekt in der Legende)
+    # ------------------------------------------------------------------
+    def toggle_filter(self, project: str) -> None:
+        """Klick auf ein Legenden-Projekt: nur dieses zeigen; erneut = alle."""
+        self.filter_project = None if self.filter_project == project else project
         self.refresh()
 
     # ------------------------------------------------------------------
-    # Übertragen-Status (Tages-Klick + Wochen-Button)
+    # Übertragen-Status (Wochen-Button) + Tages-Klick
     # ------------------------------------------------------------------
     def _transfer_toggle(self, items: list[tuple[str, str]], scope_label: str, confirm_reset: bool = False) -> None:
         """Toggelt den Übertragen-Status für ``items`` = [(project, date_iso)].
 
         Zielzustand: sind bereits **alle** Einträge übertragen, wird
         zurückgesetzt, sonst gesetzt (selbstkorrigierend bei Mischzuständen).
-        Wirkt auf genau die sichtbaren Paare — im Modus „Nur aktuelles" also
-        nur auf das gewählte Projekt (»what you see is what you check«).
+        Wirkt auf genau die sichtbaren Paare — bei aktivem Projektfilter also
+        nur auf das gefilterte Projekt (»what you see is what you check«).
 
         ``confirm_reset``: Rückfrage vor dem Zurücksetzen (Wochen-Button) —
         das löscht auch einzeln gesetzte Marker samt ursprünglichem
@@ -262,34 +400,20 @@ class WeekView:
         app._load_note()
         self.refresh()
 
-    def _on_day_transfer(self, iso_date: str, projects: list[str], label: str) -> None:
-        self._transfer_toggle([(p, iso_date) for p in projects], label)
-
     def _on_week_transfer(self) -> None:
-        self._transfer_toggle(list(self._week_items), f"KW {self._week_kw}", confirm_reset=True)
+        scope = f"KW {self._week_kw}" + (f" · {self.filter_project}" if self.filter_project else "")
+        self._transfer_toggle(list(self._week_items), scope, confirm_reset=True)
 
-    def _render_balance(self, days, today) -> None:
-        app = self.app
-        soll = 0.0
-        ist = 0.0
-        for iso, by_proj in days:
-            d = datetime.strptime(iso, "%Y-%m-%d").date()
-            if d <= today:
-                soll += target_hours_for(d, app.config)
-                ist += sum(by_proj.values())
-        if soll <= 0:
-            return
-        diff = ist - soll
-        sign = "+" if diff >= 0 else "-"
-        lbl = Label(
-            self._legend_frame,
-            text=f"Soll {fmt_hours_hm(soll).removesuffix(' h')} · Saldo {sign}{fmt_hours_hm(abs(diff))}",
-            bg="#C0C0C0",
-            fg="#008000" if diff >= 0 else "#B00020",
-            font=("MS Sans Serif", 8, "bold"),
-        )
-        lbl.pack(side="right", padx=(8, 0))
-        _ToolTip(lbl, "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0); Ist inkl. laufender Sitzung")
+    def _on_cell_click(self, col: int) -> None:
+        """Klick in eine Tageszelle → Übertragen-Ansicht dieses Tages (kein Toggle)."""
+        # <Button-1> ist spezifischer als das <ButtonPress> der Tooltips —
+        # deren Hide feuert daher nicht von selbst.
+        self._cell_tips[col]._hide()
+        for tip in self._seg_tips:
+            tip._hide()
+        d = self._cell_dates[col]
+        if d is not None:
+            self.app.open_transfer_view(d)
 
     # ------------------------------------------------------------------
     # Projektfarben (persistiert in config['project_colors'])
@@ -338,183 +462,179 @@ class WeekView:
     # Rendering
     # ------------------------------------------------------------------
     def refresh(self) -> None:
-        """Zeichnet die Kalenderwoche (Mo–So) als gestapelte, projektweise eingefaerbte Balken.
+        """Zeichnet je nach Modus die Kalenderwoche oder die Monatsübersicht."""
+        if self.mode == "month":
+            year, month = self._shown_month()
+            self._title_label.config(text=f"{MONTHS_DE[month - 1]} {year}")
+            state = "normal" if self.month_offset < 0 else "disabled"
+            self._btn_forward.configure(state=state, fg="#000080" if state == "normal" else "#B0B0B0")
+            self.month_view.refresh(year, month)
+            return
+        self._refresh_week()
 
-        Standardmaessig werden **alle Projekte gleichzeitig** mit stabiler
-        Projektfarbe dargestellt (Umschalter "Nur aktuelles" fuer die
-        Einzelprojekt-Ansicht). Wochenende/Feiertag werden ueber die Datumsfarbe
-        und den Zellhintergrund kodiert, die Balkenfarbe steht fuer das Projekt.
-        """
-        app = self.app
-        # Vorherige Inhalte je Tag + Legende loeschen; Zell-Tooltips leeren
+    def _clear_week(self) -> None:
+        # Vorherige Inhalte je Tag + Legende löschen; Zell-Tooltips leeren
         # (leerer Text = kein Popup), statt neue Instanzen zu binden.
         for cell, tip in zip(self._day_frames, self._cell_tips, strict=True):
             tip.set_text("")
+            tip.blockers.clear()
             for child in cell.winfo_children():
                 child.destroy()
-        for child in self._legend_frame.winfo_children():
-            child.destroy()
+        self._seg_tips = []
+        self._cell_dates = [None] * 7
+        for frame in (self._legend_frame, self._summary_frame):
+            for child in frame.winfo_children():
+                child.destroy()
         # Bis zum erfolgreichen Render gibt es nichts zu markieren.
         self._week_items = []
         self._btn_transfer.configure(state="disabled", text="✓ Woche", fg="#B0B0B0")
 
+    def _refresh_week(self) -> None:
+        """Kalenderwoche (Mo–So) als gestapelte, projektweise eingefärbte Balken.
+
+        Standardmäßig alle Projekte mit stabiler Projektfarbe; Klick auf ein
+        Projekt in der Legende filtert auf dieses. Wochenende/Feiertag werden
+        über Datumsfarbe und Zellhintergrund kodiert, die Balkenfarbe steht
+        für das Projekt.
+        """
+        app = self.app
+        self._clear_week()
         if not app.db_conn:
             return
         name = app._get_name_silent()
         if not name:
             return
-        project = app._get_project_silent()
-        if not self.all_projects and not project:
-            return
+        # Kalenderwoche Mo–So statt rollierendem 7-Tage-Fenster: so decken
+        # KW-Titel, „✓ Woche" und die Legendensummen genau die ISO-Woche ab
+        # (konsistent mit dem KW-Report im Dashboard und dem Übertragen-
+        # Workflow). Zukünftige Tage der laufenden Woche sind schlicht leer.
+        now = datetime.now()
+        today = now.date()
+        monday = today - timedelta(days=today.weekday()) + timedelta(days=self.offset)
+        end_date = monday + timedelta(days=6)
         try:
-            # Kalenderwoche Mo–So statt rollierendem 7-Tage-Fenster: so decken
-            # KW-Titel, „✓ Woche" und die Legendensummen genau die ISO-Woche ab
-            # (konsistent mit dem KW-Report im Dashboard und dem Übertragen-
-            # Workflow). end_date = Sonntag der gewählten Woche; zukünftige Tage
-            # der laufenden Woche haben schlicht keine Events (0 h).
-            today_date = datetime.now().date()
-            monday = today_date - timedelta(days=today_date.weekday())
-            end_date = monday + timedelta(days=self.offset + 6)
-            if self.all_projects:
-                days = compute_last_n_days_hours_by_project(app.db_conn, name, n=7, end_date=end_date)
-            else:
-                # Einzelprojekt in dasselbe {project: hours}-Format bringen.
-                single = compute_last_n_days_hours(app.db_conn, name, project, n=7, end_date=end_date)
-                days = [(iso, {project: h} if h > 0 else {}) for iso, h in single]
+            # Ein DB-Scan; laufende Sitzung (heute) inkl., jeder (Projekt, Tag)-
+            # Wert minutengenau gerundet — Σ entspricht immer der Summe der
+            # angezeigten H:MM-Zellen (Firmensystem-Abgleich, ±1-min-Falle).
+            hours = load_rounded_hours(app, name, monday, end_date)
         except Exception as e:  # noqa: BLE001
             logger.warning("Wochenansicht konnte nicht berechnet werden: %s", e)
             return
-
-        # Jeden (Projekt, Tag)-Einzelwert minutengenau runden — exakt so zeigt
-        # _fmt_hours_hm ihn an. Tagessummen und Legenden-Σ entstehen unten aus
-        # DIESEN gerundeten Werten, damit Σ immer der Summe der angezeigten
-        # H:MM-Zellen entspricht (Firmensystem-Abgleich, ±1-min-Falle).
-        # Werte, die auf 0 Minuten runden (<30 s), fallen weg — sie würden
-        # ohnehin nur als „0:00" angezeigt und nichts zur Summe beitragen.
-        # Laufende Sitzung (heute) mitzählen — sonst fehlte sie bis zum Stopp
-        # in Balken, Σ und Saldo. Der Live-Anteil ab Mitternacht entspricht der
-        # Timer-Kachel; Stand = letzter Refresh.
-        live_project = app._running_project() if app.timer_running and not app._break_active else None
-        today_iso = datetime.now().date().strftime("%Y-%m-%d")
-        if live_project and (self.all_projects or live_project == project):
-            live_h = max(0.0, time.time() - app._live_segment_start_today()) / 3600
-            days = [
-                (
-                    iso,
-                    {**by_proj, live_project: by_proj.get(live_project, 0.0) + live_h} if iso == today_iso else by_proj,
-                )
-                for iso, by_proj in days
-            ]
-        days = [
-            (iso, {p: rh for p, h in by_proj.items() if (rh := round_hours_to_minutes(h)) > 0}) for iso, by_proj in days
-        ]
+        isos = [(monday + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
+        days_all = [(iso, hours.get(iso, {})) for iso in isos]
+        fp = self.filter_project
+        days = [(iso, {p: h for p, h in by.items() if p == fp}) for iso, by in days_all] if fp else days_all
 
         # Titel und Navigation aktualisieren.
         kw = end_date.isocalendar()[1]
         self._week_kw = kw
-        self._title_label.config(text=f"Zeitmaschine · KW {kw}")
+        self._title_label.config(text=f"KW {kw} · {fp}" if fp else f"Zeitmaschine · KW {kw}")
         if self.offset < 0:
             self._btn_forward.configure(state="normal", fg="#000080")
         else:
             self._btn_forward.configure(state="disabled", fg="#B0B0B0")
 
-        today = datetime.now().date()
         day_totals = [sum(by_proj.values()) for _, by_proj in days]
         max_hours = max(max(day_totals, default=0.0), 1.0)
-        BAR_BLOCKS_MAX = 14
+        bar_blocks_max = 14
 
         # Distinkte, laufübergreifend stabile Farbe je Projekt. Die Zuordnung
         # hängt NUR am Projektnamen (persistiert in der Config), nicht an der
         # Wochenzusammensetzung — sonst springen Farben zwischen Wochen.
-        all_projects = sorted({p for _, by_proj in days for p in by_proj})
-        color_map = self._ensure_project_colors(all_projects)
+        week_projects = sorted({p for _, by_proj in days_all for p in by_proj} | ({fp} if fp else set()))
+        color_map = self._ensure_project_colors(week_projects)
 
         # Notiz + Übertragungs-Status je Projekt/Tag für die 7 Tage (ein Batch-Query).
         meta_map = get_daily_meta_for_range(app.db_conn, name, [iso for iso, _ in days])
 
-        _h_country = app.config.get("holiday_country", "DE") or "DE"
-        _h_subdiv = app.config.get("holiday_subdiv", "") or None
+        for col, (iso_date, by_proj) in enumerate(days):
+            self._render_day(col, iso_date, by_proj, meta_map, color_map, max_hours, bar_blocks_max, today)
 
-        _WDAY_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
-        seen_projects: set[str] = set()
-        for (cell, cell_tip), (iso_date, by_proj) in zip(
-            zip(self._day_frames, self._cell_tips, strict=True), days, strict=False
-        ):
-            try:
-                d = datetime.strptime(iso_date, "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            weekday = d.weekday()  # 0=Mo, 6=So
-            is_weekend = weekday >= 5
-            is_today = d == today and self.offset == 0
-            _is_hol = is_holiday(d, country=_h_country, subdiv=_h_subdiv)
+        # Wochen-Button: aktiv sobald die (sichtbare) Woche Zeiten hat; Label
+        # spiegelt die Aktion (✓ = markieren, ↺ = alles übertragen → zurücknehmen).
+        self._week_items = [(p, iso) for iso, by_proj in days for p in by_proj]
+        scope = f"»{fp}« in KW {kw}" if fp else f"KW {kw}"
+        self._transfer_tip.set_text(
+            f"Alle sichtbaren Zeiten ({scope}) als »ins Firmensystem übertragen« markieren bzw. zurücksetzen"
+        )
+        if self._week_items:
+            week_done = all(meta_map.get((p, iso), {}).get("transferred") for p, iso in self._week_items)
+            self._btn_transfer.configure(state="normal", fg="#666666", text=("↺ Woche" if week_done else "✓ Woche"))
 
-            if _is_hol:
-                date_fg = "#CC4444"
-            elif is_weekend:
-                date_fg = "#888888"
-            else:
-                date_fg = "#000000"
+        self._render_legend(days_all, week_projects, color_map)
+        self._render_summary(days, today, now)
 
-            # Heute-Marker: leicht hellerer Hintergrund + sunken bevel
-            if is_today:
-                cell_bg = "#E8E8E8"
-                cell.configure(bg=cell_bg, relief="sunken", borderwidth=1)
-            else:
-                cell_bg = "#C0C0C0"
-                cell.configure(bg=cell_bg, relief="flat", borderwidth=0)
+    def _render_day(self, col, iso_date, by_proj, meta_map, color_map, max_hours, bar_blocks_max, today) -> None:
+        app = self.app
+        cell = self._day_frames[col]
+        cell_tip = self._cell_tips[col]
+        try:
+            d = datetime.strptime(iso_date, "%Y-%m-%d").date()
+        except ValueError:
+            return
+        weekday = d.weekday()  # 0=Mo, 6=So
+        is_today = d == today
+        h_country = app.config.get("holiday_country", "DE") or "DE"
+        h_subdiv = app.config.get("holiday_subdiv", "") or None
+        if is_holiday(d, country=h_country, subdiv=h_subdiv):
+            date_fg = "#CC4444"
+        elif weekday >= 5:
+            date_fg = "#888888"
+        else:
+            date_fg = "#000000"
 
-            day_total = sum(by_proj.values())
-            # Tag vollständig übertragen, wenn er Zeiten hat und alle Projekte
-            # dieses Tages den Übertragen-Status tragen.
-            day_transferred = bool(by_proj) and all(meta_map.get((p, iso_date), {}).get("transferred") for p in by_proj)
+        # Heute-Marker: leicht hellerer Hintergrund + sunken bevel
+        cell_bg = "#E8E8E8" if is_today else _BG
+        cell.configure(bg=cell_bg, relief="sunken" if is_today else "flat", borderwidth=1 if is_today else 0)
+        clickable = d <= today
+        cursor = "hand2" if clickable else ""
+        cell.configure(cursor=cursor)
+        self._cell_dates[col] = d if clickable else None
 
-            # Wochentag (bold) und Datum als zwei Labels
-            Label(cell, text=_WDAY_DE[weekday], bg=cell_bg, fg=date_fg, font=("MS Sans Serif", 8, "bold")).pack(
-                side="top", pady=(2, 0)
+        day_total = sum(by_proj.values())
+        # ✓ = Statusmarke: Tag hat Zeiten und alle Projekte sind übertragen.
+        day_transferred = bool(by_proj) and all(meta_map.get((p, iso_date), {}).get("transferred") for p in by_proj)
+
+        def _child(widget):
+            widget.pack(side="top")
+            widget.bind("<Button-1>", lambda _e, c=col: self._on_cell_click(c))
+            return widget
+
+        # Wochentag (bold), Datum, Tagessumme — teilen sich den Zell-Tooltip.
+        own: list = [
+            _child(Label(cell, text=_WDAY_DE[weekday], bg=cell_bg, fg=date_fg, font=("MS Sans Serif", 8, "bold"))),
+            _child(Label(cell, text=d.strftime("%d.%m"), bg=cell_bg, fg=date_fg, font=("MS Sans Serif", 8))),
+        ]
+        if day_total == 0.0:
+            own.append(_child(Label(cell, text="—", bg=cell_bg, fg="#888888", font=("MS Sans Serif", 8, "bold"))))
+        else:
+            total_text = app._fmt_hours_hm(day_total) + (" ✓" if day_transferred else "")
+            own.append(
+                _child(
+                    Label(
+                        cell,
+                        text=total_text,
+                        bg=cell_bg,
+                        fg=("#008000" if day_transferred else date_fg),
+                        font=("MS Sans Serif", 8, "bold"),
+                    )
+                )
             )
-            Label(cell, text=d.strftime("%d.%m"), bg=cell_bg, fg=date_fg, font=("MS Sans Serif", 8)).pack(side="top")
+        for w in own:
+            w.configure(cursor=cursor)
+            attach_tip(w, cell_tip)
 
-            # Gesamtstunden des Tages ("—" wenn leer); ✓ wenn voll übertragen.
-            # Bei vorhandenen Zeiten klickbar: toggelt den Übertragen-Status
-            # aller sichtbaren Projekte des Tages (schneller Abhak-Workflow).
-            if day_total == 0.0:
-                Label(cell, text="—", bg=cell_bg, fg="#888888", font=("MS Sans Serif", 8, "bold")).pack(side="top")
-            else:
-                total_text = app._fmt_hours_hm(day_total) + (" ✓" if day_transferred else "")
-                total_lbl = Label(
-                    cell,
-                    text=total_text,
-                    bg=cell_bg,
-                    fg=("#008000" if day_transferred else date_fg),
-                    font=("MS Sans Serif", 8, "bold"),
-                    cursor="hand2",
-                )
-                total_lbl.pack(side="top")
-                day_label = f"{_WDAY_DE[weekday]} {d.strftime('%d.%m.')}"
-                day_projects = sorted(by_proj)
-                total_lbl.bind(
-                    "<Button-1>",
-                    lambda _e, i=iso_date, ps=day_projects, lb=day_label: self._on_day_transfer(i, ps, lb),
-                )
-                _ToolTip(
-                    total_lbl,
-                    "Klick: Tag als »übertragen« markieren"
-                    if not day_transferred
-                    else "Klick: Übertragen-Status des Tages zurücksetzen",
-                )
-
-            # Gestapelte, projektweise eingefaerbte Block-Segmente (groesstes oben).
-            tooltip_lines = [f"{_WDAY_DE[weekday]} {d.strftime('%d.%m')}: {app._fmt_hours_hm(day_total)}"]
-            for proj, hrs in sorted(by_proj.items(), key=lambda kv: (-kv[1], kv[0])):
-                seen_projects.add(proj)
-                meta = meta_map.get((proj, iso_date), {})
-                note = meta.get("note", "")
-                transferred = bool(meta.get("transferred"))
-                n_blocks = max(1, int(round((hrs / max_hours) * BAR_BLOCKS_MAX)))
-                # Übertragen = schraffiert (▒), offen = solide (█); Projektfarbe bleibt.
-                block_char = "▒" if transferred else "█"
-                seg = Label(
+        # Gestapelte, projektweise eingefärbte Block-Segmente (größtes oben).
+        tooltip_lines = [f"{_WDAY_DE[weekday]} {d.strftime('%d.%m')}: {app._fmt_hours_hm(day_total)}"]
+        for proj, hrs in sorted(by_proj.items(), key=lambda kv: (-kv[1], kv[0])):
+            meta = meta_map.get((proj, iso_date), {})
+            note = meta.get("note", "")
+            transferred = bool(meta.get("transferred"))
+            n_blocks = max(1, int(round((hrs / max_hours) * bar_blocks_max)))
+            # Übertragen = schraffiert (▒), offen = solide (█); Projektfarbe bleibt.
+            block_char = "▒" if transferred else "█"
+            seg = _child(
+                Label(
                     cell,
                     text="\n".join([block_char] * n_blocks),
                     bg=cell_bg,
@@ -522,70 +642,126 @@ class WeekView:
                     # wie der Farbbalken der Tagesliste.
                     fg=color_map.get(proj) or resolve_project_color(app.config, proj),
                     font=("Courier New", 7),
+                    cursor=cursor,
                 )
-                seg.pack(side="top")
-                # Hover über den Balken: Projektname + getrackte Zeit + Status + Notiz.
-                seg_tip = f"{proj}: {app._fmt_hours_hm(hrs)} ({_WDAY_DE[weekday]} {d.strftime('%d.%m')})"
-                line = f"  {proj}: {app._fmt_hours_hm(hrs)}"
-                if transferred:
-                    at = meta.get("transferred_at")
-                    when = ""
-                    if at:
-                        try:
-                            when = " am " + datetime.strptime(at, "%Y-%m-%d").strftime("%d.%m.%Y")
-                        except ValueError:
-                            when = ""
-                    seg_tip += f"\n✓ übertragen{when}"
-                    line += f" [übertragen{when}]"
-                if note:
-                    seg_tip += f"\nNotiz: {note}"
-                    # Kompaktzeile bleibt einzeilig — Umbrüche der Notiz flatten.
-                    line += " — " + " · ".join(note.splitlines())
-                _ToolTip(seg, seg_tip)
-                tooltip_lines.append(line)
-
-            cell_tip.set_text("\n".join(tooltip_lines))
-
-        # Wochen-Button: aktiv sobald die Woche Zeiten hat; Label spiegelt die
-        # Aktion (✓ = markieren, ↺ = alles ist übertragen → zurücknehmen).
-        self._week_items = [(p, iso) for iso, by_proj in days for p in by_proj]
-        if self._week_items:
-            week_done = all(meta_map.get((p, iso), {}).get("transferred") for p, iso in self._week_items)
-            self._btn_transfer.configure(
-                state="normal",
-                fg="#666666",
-                text=("↺ Woche" if week_done else "✓ Woche"),
             )
+            # Hover über den Balken: Projektname + getrackte Zeit + Status + Notiz.
+            seg_tip = f"{proj}: {app._fmt_hours_hm(hrs)} ({_WDAY_DE[weekday]} {d.strftime('%d.%m')})"
+            line = f"  {proj}: {app._fmt_hours_hm(hrs)}"
+            if transferred:
+                at = meta.get("transferred_at")
+                when = ""
+                if at:
+                    try:
+                        when = " am " + datetime.strptime(at, "%Y-%m-%d").strftime("%d.%m.%Y")
+                    except ValueError:
+                        when = ""
+                seg_tip += f"\n✓ übertragen{when}"
+                line += f" [übertragen{when}]"
+            if note:
+                seg_tip += f"\nNotiz: {note}"
+                # Kompaktzeile bleibt einzeilig — Umbrüche der Notiz flatten.
+                line += " — " + " · ".join(note.splitlines())
+            self._seg_tips.append(_ToolTip(seg, seg_tip))
+            # Über dem Segment schweigt der Zell-Tooltip (nur EIN Popup).
+            cell_tip.blockers.add(str(seg))
+            tooltip_lines.append(line)
+        if clickable:
+            tooltip_lines.append("Klick: Übertragen-Ansicht für diesen Tag")
+        cell_tip.set_text("\n".join(tooltip_lines))
 
-        # Legende: Farbsymbol + Projektname + Wochensumme fuer alle in dieser
-        # Woche aktiven Projekte, plus Σ-Gesamt. Summen aus den bereits
-        # geladenen (minutengerundeten) Tagesdaten — kein zusätzlicher
-        # DB-Zugriff, Σ = Summe der angezeigten Zellwerte.
-        if seen_projects:
-            proj_totals: dict[str, float] = {}
-            for _iso, by_proj in days:
-                for p, h in by_proj.items():
-                    proj_totals[p] = proj_totals.get(p, 0.0) + h
-            Label(self._legend_frame, text="Projekte:", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 8)).pack(
-                side="left", padx=(0, 4)
-            )
-            for proj in sorted(seen_projects):
-                total = app._fmt_hours_hm(proj_totals.get(proj, 0.0)).removesuffix(" h")
-                Label(
-                    self._legend_frame,
-                    text=f"█ {proj} {total}",
-                    bg="#C0C0C0",
-                    fg=color_map.get(proj) or resolve_project_color(app.config, proj),
-                    font=("MS Sans Serif", 8, "bold"),
-                ).pack(side="left", padx=4)
-            Label(
+    def _render_legend(self, days_all, week_projects, color_map) -> None:
+        """Legende: Farbsymbol + Projekt + Wochensumme; Klick filtert.
+
+        Summen aus den bereits geladenen (minutengerundeten) Tagesdaten — kein
+        zusätzlicher DB-Zugriff. Passt nicht alles in die Zeile, fallen die
+        kleinsten Projekte weg (»+n« mit Tooltip); das gefilterte Projekt
+        bleibt immer sichtbar, damit der Filter per Klick lösbar ist.
+        """
+        if not week_projects:
+            return
+        app = self.app
+        fp = self.filter_project
+        proj_totals: dict[str, float] = {p: 0.0 for p in week_projects}
+        for _iso, by_proj in days_all:
+            for p, h in by_proj.items():
+                proj_totals[p] = proj_totals.get(p, 0.0) + h
+        texts = {p: f"█ {p} {app._fmt_hours_hm(proj_totals[p]).removesuffix(' h')}" for p in week_projects}
+        # Priorität für die Kürzung: Filterprojekt, dann nach Wochensumme.
+        by_rank = sorted(week_projects, key=lambda p: (p != fp, -proj_totals[p], p))
+        avail = self.content_width()
+        n = fit_count(
+            [texts[p] for p in by_rank], self._legend_font, avail, reserve=text_width(self._legend_font, "+99") + 8
+        )
+        shown = set(by_rank[:n])
+        hidden = [p for p in by_rank if p not in shown]
+        for proj in week_projects:
+            if proj not in shown:
+                continue
+            color = color_map.get(proj) or resolve_project_color(app.config, proj)
+            lbl = Label(
                 self._legend_frame,
-                text=f"Σ {app._fmt_hours_hm(sum(proj_totals.values()))}",
-                bg="#C0C0C0",
-                fg="#404040",
+                text=texts[proj],
+                bg=_BG,
+                # Bei aktivem Filter sind die übrigen Projekte ausgegraut.
+                fg=color if (fp is None or proj == fp) else "#909090",
                 font=("MS Sans Serif", 8, "bold"),
-            ).pack(side="left", padx=(8, 0))
-        # Soll/Saldo (nur Gesamtansicht): Soll zählt bis heute, damit der
-        # Saldo mitten in der Woche nicht künstlich negativ ist.
-        if self.all_projects:
-            self._render_balance(days, today)
+                cursor="hand2",
+                relief="sunken" if proj == fp else "flat",
+                borderwidth=1 if proj == fp else 0,
+            )
+            lbl.pack(side="left", padx=(0, 8))
+            lbl.bind("<Button-1>", lambda _e, p=proj: self.toggle_filter(p))
+            _ToolTip(
+                lbl,
+                "Klick: wieder alle Projekte zeigen" if proj == fp else "Klick: Woche auf dieses Projekt filtern",
+            )
+        if hidden:
+            more = Label(self._legend_frame, text=f"+{len(hidden)}", bg=_BG, fg="#404040", font=("MS Sans Serif", 8))
+            more.pack(side="left")
+            _ToolTip(more, "\n".join(f"{p}: {app._fmt_hours_hm(proj_totals[p])}" for p in sorted(hidden)))
+
+    def _render_summary(self, days, today, now) -> None:
+        """Rechtsbündige Zeile »Σ … h · Soll … h · Saldo … h« (Soll/Saldo nur ungefiltert).
+
+        Soll zählt bis heute (Zukunft = 0) und heute erst nach Feierabend bzw.
+        bei erreichtem Tagessoll (``effective_target``) — sonst stünde der
+        Saldo den ganzen Tag im Minus.
+        """
+        app = self.app
+        total = sum(h for _iso, by_proj in days for h in by_proj.values())
+        soll = 0.0
+        ist = 0.0
+        if self.filter_project is None:
+            for iso, by_proj in days:
+                d = datetime.strptime(iso, "%Y-%m-%d").date()
+                if d <= today:
+                    day_ist = sum(by_proj.values())
+                    soll += effective_target(d, day_ist, app.config, now)
+                    ist += day_ist
+        font = ("MS Sans Serif", 8, "bold")
+        if soll > 0:
+            diff = ist - soll
+            saldo = Label(
+                self._summary_frame,
+                text=f"Saldo {fmt_signed_hm(diff)}",
+                bg=_BG,
+                fg=GREEN if round(diff * 60) >= 0 else RED,
+                font=font,
+            )
+            saldo.pack(side="right")
+            soll_lbl = Label(
+                self._summary_frame, text=f" · Soll {fmt_hours_hm(soll)} · ", bg=_BG, fg="#404040", font=font
+            )
+            soll_lbl.pack(side="right")
+            tip = _ToolTip(
+                saldo,
+                "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0).\n"
+                "Heute zählt erst nach Ende des Arbeitszeitfensters oder sobald\n"
+                "das Tagessoll erreicht ist. Ist inkl. laufender Sitzung.",
+            )
+            attach_tip(soll_lbl, tip)
+        if total > 0 or soll > 0:
+            Label(self._summary_frame, text=f"Σ {app._fmt_hours_hm(total)}", bg=_BG, fg="#404040", font=font).pack(
+                side="right"
+            )

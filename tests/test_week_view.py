@@ -1,4 +1,4 @@
-"""Tests für die Wochen-Kachel (WeekView): Übertragen-Toggles, Tooltip-Leak, KW."""
+"""Tests für die Wochen-Kachel (WeekView): Tages-Klick, Filter, Übertragen, Tooltips, KW."""
 
 from datetime import datetime, timedelta
 from tkinter import Tk
@@ -45,34 +45,154 @@ def test_week_cell_tooltip_bindings_do_not_accumulate(app_instance):
     assert counts_after == counts_before
 
 
-def test_week_day_click_toggles_all_projects(app_instance):
-    """Tages-Klick setzt alle Projekte des Tages auf übertragen — und zurück."""
+def _summary_text(week_view) -> str:
+    """Summenzeile »Σ … · Soll … · Saldo …« (rechtsbündig gepackt → umdrehen)."""
+    return "".join(c.cget("text") for c in reversed(week_view._summary_frame.winfo_children()))
+
+
+def test_week_day_click_opens_transfer_view_without_toggle(app_instance, monkeypatch):
+    """Klick in eine Tageszelle öffnet die Übertragen-Ansicht DIESES Tages —
+    früher toggelte ein Klick auf die Tagessumme still alle Projekte."""
     iso_today = _seed_today(app_instance, projects=("A", "B"))
-    app_instance.week_view.refresh()
-
-    app_instance.week_view._on_day_transfer(iso_today, ["A", "B"], "Testtag")
-    for project in ("A", "B"):
-        meta = get_daily_meta(app_instance.db_conn, "test_user", project, iso_today)
-        assert meta["transferred"] is True
-        assert meta["transferred_at"] == datetime.now().strftime("%Y-%m-%d")
-
-    app_instance.week_view._on_day_transfer(iso_today, ["A", "B"], "Testtag")
+    opened = []
+    monkeypatch.setattr(app_instance, "open_transfer_view", lambda day=None: opened.append(day))
+    week_view = app_instance.week_view
+    app_instance.master.geometry("900x1000")
+    app_instance._show_week_view()
+    app_instance.master.update()
+    col = datetime.now().date().weekday()
+    cell = week_view._day_frames[col]
+    # Klick auf Tagessumme, Datum, Balken und Zellhintergrund — alle öffnen.
+    children = cell.winfo_children()
+    assert all("<Button-1>" in w.bind() for w in children)
+    # Nur sichtbare Widgets erhalten synthetische Events (kleines Testfenster
+    # kann untere Balken-Segmente abschneiden).
+    clickable = [w for w in (*children, cell) if w.winfo_viewable()]
+    assert len(clickable) >= 4
+    for widget in clickable:
+        widget.event_generate("<Button-1>")
+    assert opened == [datetime.now().date()] * len(clickable)
     for project in ("A", "B"):
         assert get_daily_meta(app_instance.db_conn, "test_user", project, iso_today)["transferred"] is False
 
 
-def test_week_day_click_mixed_state_sets_all(app_instance):
-    """Bei Mischzustand (ein Projekt übertragen, eins offen) setzt der Klick alle."""
-    from db_helper import set_daily_transferred
+def test_week_future_day_click_does_nothing(app_instance, monkeypatch):
+    """Zukünftige Tage der laufenden Woche sind nicht klickbar."""
+    _seed_today(app_instance)
+    opened = []
+    monkeypatch.setattr(app_instance, "open_transfer_view", lambda day=None: opened.append(day))
+    week_view = app_instance.week_view
+    week_view.refresh()
+    col = datetime.now().date().weekday()
+    if col == 6:
+        pytest.skip("Sonntag: keine Zukunftstage in der Woche")
+    week_view._on_cell_click(col + 1)
+    assert opened == []
+
+
+def test_week_view_has_no_transfer_or_mode_button(app_instance):
+    """»Übertragen...« (Strg+U/Menü bleiben) und »Nur aktuelles« sind entfernt."""
+    from tkinter import Button
+
+    week_view = app_instance.week_view
+
+    def _buttons(w):
+        for c in w.winfo_children():
+            if isinstance(c, Button):
+                yield c.cget("text")
+            yield from _buttons(c)
+
+    texts = set(_buttons(week_view.frame))
+    assert "Übertragen..." not in texts
+    assert "Nur aktuelles" not in texts and "Alle Projekte" not in texts
+    assert {"Woche", "Monat", "✓ Woche"} <= texts
+
+
+def test_week_legend_click_filters_project(app_instance):
+    """Klick auf ein Projekt der Legende filtert die Woche; erneuter Klick zeigt alles."""
+    from tkinter import Label
 
     iso_today = _seed_today(app_instance, projects=("A", "B"))
-    set_daily_transferred(app_instance.db_conn, "test_user", "A", iso_today, True, transferred_at="2025-01-01")
+    week_view = app_instance.week_view
+    app_instance._show_week_view()
+    app_instance.master.update()
+    kw = datetime.now().isocalendar()[1]
+    assert week_view._title_label.cget("text") == f"Zeitmaschine · KW {kw}"
 
-    app_instance.week_view._on_day_transfer(iso_today, ["A", "B"], "Testtag")
-    for project in ("A", "B"):
-        assert get_daily_meta(app_instance.db_conn, "test_user", project, iso_today)["transferred"] is True
-    # A behält sein ursprüngliches transferred_at (kein Überschreiben).
-    assert get_daily_meta(app_instance.db_conn, "test_user", "A", iso_today)["transferred_at"] == "2025-01-01"
+    label_a = next(c for c in week_view._legend_frame.winfo_children() if c.cget("text").startswith("█ A"))
+    label_a.event_generate("<Button-1>")
+    assert week_view.filter_project == "A"
+    assert week_view._title_label.cget("text") == f"KW {kw} · A"
+    # „✓ Woche" wirkt nur auf die sichtbaren Einträge.
+    assert week_view._week_items == [("A", iso_today)]
+    assert "»A«" in week_view._transfer_tip._text
+    # Balken des Tages: nur noch ein Segment (A); B bleibt in der Legende wählbar.
+    col = datetime.now().date().weekday()
+    segs = [c for c in week_view._day_frames[col].winfo_children() if isinstance(c, Label) and "█" in c.cget("text")]
+    assert len(segs) == 1
+    legend = [c.cget("text") for c in week_view._legend_frame.winfo_children()]
+    assert any(t.startswith("█ B") for t in legend)
+    # Gefiltert: Σ des Projekts, aber kein Soll/Saldo.
+    summary = _summary_text(week_view)
+    assert summary.startswith("Σ 1:00 h") and "Soll" not in summary
+
+    app_instance.master.update()
+    label_a = next(c for c in week_view._legend_frame.winfo_children() if c.cget("text").startswith("█ A"))
+    label_a.event_generate("<Button-1>")
+    assert week_view.filter_project is None
+    assert set(week_view._week_items) == {("A", iso_today), ("B", iso_today)}
+
+
+def test_week_filter_project_stays_in_legend_in_empty_week(app_instance):
+    """Ohne Zeiten in einer Woche bleibt das Filterprojekt anklickbar (Filter lösbar)."""
+    _seed_today(app_instance, projects=("A",))
+    week_view = app_instance.week_view
+    week_view.toggle_filter("A")
+    week_view.scroll_back()
+    legend = [c.cget("text") for c in week_view._legend_frame.winfo_children()]
+    assert legend == ["█ A 0:00"]
+
+
+def test_week_navigation_moves_date_field(app_instance):
+    """‹ › verschieben auch das Datumsfeld (gleicher Wochentag, höchstens heute)."""
+    _seed_today(app_instance)
+    app_instance.set_today_date()
+    week_view = app_instance.week_view
+    app_instance._show_week_view()
+    today = datetime.now().date()
+    week_view.scroll_back()
+    assert app_instance.date_entry.get() == (today - timedelta(days=7)).strftime("%d-%m-%Y")
+    kw = (today - timedelta(days=7)).isocalendar()[1]
+    assert f"KW {kw}" in app_instance._status_date_label.cget("text")
+    assert week_view.offset == -7
+    week_view.scroll_forward()
+    assert app_instance.date_entry.get() == today.strftime("%d-%m-%Y")
+    assert week_view.offset == 0
+    app_instance._show_day_view()
+
+
+def test_week_cell_tooltip_silent_over_segment(app_instance, monkeypatch):
+    """Nur EIN Tooltip: über einem Balken-Segment schweigt der Zell-Tooltip."""
+    from tkinter import Label
+
+    import week_view as week_view_module
+
+    _seed_today(app_instance, projects=("A",))
+    week_view = app_instance.week_view
+    week_view.show()
+    col = datetime.now().date().weekday()
+    cell_tip = week_view._cell_tips[col]
+    seg = next(c for c in week_view._day_frames[col].winfo_children() if isinstance(c, Label) and "█" in c.cget("text"))
+    assert str(seg) in cell_tip.blockers
+
+    monkeypatch.setattr(week_view_module, "safe_winfo_containing", lambda w: seg)
+    cell_tip._show()
+    assert cell_tip._tw is None
+    date_label = week_view._day_frames[col].winfo_children()[1]
+    monkeypatch.setattr(week_view_module, "safe_winfo_containing", lambda w: date_label)
+    cell_tip._show()
+    assert cell_tip._tw is not None
+    cell_tip._hide()
 
 
 def test_week_button_marks_week_and_untoggles(app_instance, monkeypatch):
@@ -182,7 +302,8 @@ def test_week_legend_shows_project_totals(app_instance):
     texts = [c.cget("text") for c in week_view._legend_frame.winfo_children()]
     assert "█ A 1:00" in texts
     assert "█ B 1:00" in texts
-    assert any(t.startswith("Σ") and "2:00 h" in t for t in texts)
+    assert "Projekte:" not in texts
+    assert _summary_text(week_view).startswith("Σ 2:00 h")
 
 
 def test_week_cell_tooltip_flattens_multiline_note(app_instance):
@@ -305,8 +426,7 @@ def test_time_machine_iso_kw1_spans_year_boundary(app_instance):
     # Beide Sessions (altes und neues Kalenderjahr) sind in ihren Zellen sichtbar.
     assert any(t.startswith("1:00") for t in mo_texts)
     assert any(t.startswith("1:00") for t in so_texts)
-    legend = [c.cget("text") for c in wv._legend_frame.winfo_children()]
-    assert any(t.startswith("Σ") and "2:00 h" in t for t in legend)
+    assert _summary_text(wv).startswith("Σ 2:00 h")
 
 
 def test_time_machine_last_iso_week_of_previous_year(app_instance):
@@ -357,7 +477,7 @@ def test_week_sums_from_minute_rounded_values(app_instance):
     texts = [c.cget("text") for c in week_view._legend_frame.winfo_children()]
     for project in ("A", "B", "C"):
         assert f"█ {project} 0:20" in texts
-    assert any(t.startswith("Σ") and "1:00 h" in t for t in texts)  # nicht 1:01 h
+    assert _summary_text(week_view).startswith("Σ 1:00 h")  # nicht 1:01 h
 
     # Auch die Tageszelle summiert die gerundeten Projektwerte (1:00, nicht 1:01).
     col = datetime.now().date().weekday()

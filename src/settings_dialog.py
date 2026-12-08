@@ -64,6 +64,7 @@ from utils import (
     open_path,
     parse_duration_minutes,
     parse_time_range,
+    parse_ui_date,
     set_autostart,
 )
 
@@ -76,6 +77,12 @@ _WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 def _fmt_target(hours: float) -> str:
     total = round(hours * 60)
     return f"{total // 60}:{total % 60:02d}" if total % 60 else str(total // 60)
+
+
+def _fmt_balance(hours: float) -> str:
+    """Anfangssaldo fürs Eingabefeld: ``-2:30`` / ``7:30`` / ``0``."""
+    sign = "-" if hours < 0 else ""
+    return sign + _fmt_target(abs(hours))
 
 
 def _parse_target(text: str) -> float | None:
@@ -93,6 +100,27 @@ def _parse_target(text: str) -> float | None:
         mins = parse_duration_minutes(raw)
         return None if mins is None else mins / 60
     return val if 0 <= val <= 24 else None
+
+
+def _parse_balance_hours(text: str) -> float | None:
+    """Anfangssaldo: wie die Sollzeit (``7:30``, ``2,5``), aber mit Vorzeichen
+    (``-2,5``, ``+12``) und ohne 24-h-Grenze; leer = 0. Ungültig → None."""
+    raw = (text or "").strip().replace(" ", "")
+    sign = -1.0 if raw.startswith("-") else 1.0
+    raw = raw.lstrip("+-")
+    if not raw:
+        return 0.0
+    try:
+        if ":" in raw:
+            h, m = raw.split(":", 1)
+            if not (m.isdigit() and int(m) < 60):
+                return None
+            val = int(h) + int(m) / 60
+        else:
+            val = float(raw.replace(",", "."))
+    except ValueError:
+        return None
+    return sign * val if 0 <= val <= 10000 else None
 
 
 logger = logging.getLogger(__name__)
@@ -369,6 +397,23 @@ class SettingsDialog:
             Entry(target_row, textvariable=var, width=4, justify="center", **entry).grid(row=1, column=i, padx=1)
             target_vars.append(var)
         _ToolTip(target_row, "Für Soll/Saldo in der Wochenansicht und die Erinnerungen. 7:30 oder 7,5; Feiertage = 0")
+
+        # Gleitzeit-Saldo (Monatsübersicht): Startdatum + Anfangssaldo.
+        bal_start_day = parse_ui_date(str(self.app.config.get("balance_start_date", "") or ""))
+        balance_start_var = StringVar(value=bal_start_day.strftime("%d.%m.%Y") if bal_start_day else "")
+        balance_hours_var = StringVar(value=_fmt_balance(float(self.app.config.get("balance_start_hours", 0.0) or 0.0)))
+        Label(rec_frame, text="Gleitzeit ab (TT.MM.JJJJ, leer = aus):", **lbl).grid(row=2, column=0, sticky="w", pady=2)
+        bal_start_entry = Entry(rec_frame, textvariable=balance_start_var, width=11, **entry)
+        bal_start_entry.grid(row=2, column=1, padx=5, pady=2, sticky="w")
+        _ToolTip(
+            bal_start_entry,
+            "Ab diesem Tag zeigt die Monatsübersicht den laufenden Gleitzeit-Saldo\n"
+            "(Anfangssaldo + Ist - Soll je Tag bis heute).",
+        )
+        Label(rec_frame, text="Anfangssaldo (h):", **lbl).grid(row=3, column=0, sticky="w", pady=2)
+        bal_hours_entry = Entry(rec_frame, textvariable=balance_hours_var, width=7, **entry)
+        bal_hours_entry.grid(row=3, column=1, padx=5, pady=2, sticky="w")
+        _ToolTip(bal_hours_entry, "Saldo am Starttag, z. B. 7:30 oder -2,5")
 
         remind_frame = _section("Erfassung", "Erinnerungen & Hinweise")
         remind_no_timer_var = BooleanVar(value=bool(self.app.config.get("remind_no_timer", True)))
@@ -1065,6 +1110,18 @@ class SettingsDialog:
                     "Ungültige Sollzeit", "Sollzeit je Tag als 8, 7,5 oder 7:30 eingeben (0–24 h).", parent=win
                 )
                 return
+            bal_start_raw = balance_start_var.get().strip()
+            bal_start = parse_ui_date(bal_start_raw) if bal_start_raw else None
+            bal_hours = _parse_balance_hours(balance_hours_var.get())
+            if (bal_start_raw and bal_start is None) or bal_hours is None:
+                page_var.set("Erfassung")
+                _show_page()
+                messagebox.showwarning(
+                    "Ungültige Gleitzeit",
+                    "Gleitzeit ab als TT.MM.JJJJ (leer = aus), Anfangssaldo z. B. als 7:30 oder -2,5 eingeben.",
+                    parent=win,
+                )
+                return
             remind_window = remind_window_var.get().strip()
             if remind_no_timer_var.get() and parse_time_range(remind_window) is None:
                 page_var.set("Erfassung")
@@ -1163,6 +1220,8 @@ class SettingsDialog:
                 "exclude_weekends_in_averages": bool(exclude_weekends_var.get()),
                 "include_holidays_in_exclusion": bool(include_holidays_var.get()),
                 "target_hours": [float(t) for t in targets],
+                "balance_start_date": bal_start.strftime("%Y-%m-%d") if bal_start else "",
+                "balance_start_hours": float(bal_hours),
                 "remind_no_timer": bool(remind_no_timer_var.get()),
                 "remind_window": remind_window,
                 "remind_transfer": bool(remind_transfer_var.get()),

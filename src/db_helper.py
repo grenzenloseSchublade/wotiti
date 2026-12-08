@@ -1558,12 +1558,22 @@ def _hours_by_project_day(conn, user_id, days, project_filter=None) -> dict[str,
     # Zugeschnittene Intervalle je (Tag, Projekt) sammeln, dann als Vereinigung
     # summieren (LIFO-Paarung + Union → robust gegen Waisen, kein Doppelzählen,
     # max. 24h/Tag).
+    # Nur die Tage durchlaufen, die eine Session tatsächlich berührt (statt
+    # Sessions × alle Tage) — hält lange Zeiträume (Gleitzeit seit Monaten)
+    # linear in der Session-Anzahl.
+    bounds_by_day = {start.date(): (iso, start, end) for iso, start, end in day_bounds}
     day_proj_intervals: dict[tuple, list] = {}
     for project, evs in events_by_project.items():
         for start_time, stop_time in pair_sessions_lifo(evs):
             if start_time is None or stop_time is None:
                 continue
-            for iso, day_start, day_end in day_bounds:
+            day = start_time.date()
+            while day <= stop_time.date():
+                bounds = bounds_by_day.get(day)
+                day += timedelta(days=1)
+                if bounds is None:
+                    continue
+                iso, day_start, day_end = bounds
                 chunk_start = max(start_time, day_start)
                 chunk_end = min(stop_time, day_end)
                 if chunk_end > chunk_start:
