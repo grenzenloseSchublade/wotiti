@@ -26,6 +26,7 @@ from tkinter import (
     Label,
     LabelFrame,
     Listbox,
+    Radiobutton,
     Spinbox,
     StringVar,
     Toplevel,
@@ -38,6 +39,7 @@ if sys.platform.startswith("win"):
 else:
     winsound = None
 
+import ai_assist
 from db_helper import (
     create_break_events_table,
     create_connection,
@@ -49,7 +51,49 @@ from db_helper import (
     set_archived,
 )
 from ui_widgets import _ToolTip
-from utils import PATH_TO_DATA, PATH_TO_SOUNDS, POMODORO_INT_RANGES
+from utils import (
+    DE_SUBDIVISIONS,
+    PATH_TO_DATA,
+    PATH_TO_SOUNDS,
+    POMODORO_INT_RANGES,
+    TRANSFER_ROUND_STEPS,
+    _coerce_target_hours,
+    _try_import_holidays,
+    autostart_supported,
+    get_autostart,
+    open_path,
+    parse_duration_minutes,
+    parse_time_range,
+    set_autostart,
+)
+
+# Anzeige-Label für »Standard-Projekt leer« = zuletzt genutztes Projekt.
+LAST_PROJECT_LABEL = "(zuletzt genutztes)"
+_TABS = ("Erfassung", "Anzeige", "Pomodoro", "Übertragen & KI", "Daten")
+_WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+
+def _fmt_target(hours: float) -> str:
+    total = round(hours * 60)
+    return f"{total // 60}:{total % 60:02d}" if total % 60 else str(total // 60)
+
+
+def _parse_target(text: str) -> float | None:
+    """Sollzeit-Feld: ``8``, ``7,5``, ``7:30``, ``0`` → Stunden; sonst None."""
+    raw = (text or "").strip().replace(",", ".")
+    if not raw:
+        return 0.0
+    try:
+        if ":" in raw:
+            h, m = raw.split(":", 1)
+            val = int(h) + int(m) / 60
+        else:
+            val = float(raw)
+    except ValueError:
+        mins = parse_duration_minutes(raw)
+        return None if mins is None else mins / 60
+    return val if 0 <= val <= 24 else None
+
 
 logger = logging.getLogger(__name__)
 
@@ -78,14 +122,67 @@ class SettingsDialog:
 
         lbl = {"bg": "#C0C0C0", "fg": "black", "font": ("MS Sans Serif", 10)}
         btn = {"bg": "#D4D0C8", "fg": "black", "font": ("MS Sans Serif", 10), "relief": "raised", "borderwidth": 2}
+        chk = {
+            "bg": "#C0C0C0",
+            "fg": "black",
+            "selectcolor": "#FFFFFF",
+            "activebackground": "#C0C0C0",
+            "font": ("MS Sans Serif", 10),
+        }
+        entry = {"font": ("MS Sans Serif", 10), "bg": "#FFFFFF", "fg": "black"}
 
-        # ── Datenbank ──
-        # Reihenfolge der Sektionen wird am Ende über _pack_settings_sections()
-        # festgelegt (task-basiert statt nach Code-Historie). Daher hier KEIN
-        # .pack() bei der Erstellung — nur Frame + Inhalt aufbauen.
-        db_frame = LabelFrame(
-            win, text="Datenbank", bg="#C0C0C0", fg="black", font=("MS Sans Serif", 10, "bold"), padx=8, pady=8
-        )
+        # ── Reiter (Win95-Eigenschaftenseiten) ──
+        # Klassische Registerkarten aus Toggle-Buttons statt ttk.Notebook
+        # (das auf Windows im modernen »vista«-Stil gezeichnet würde). Alle
+        # Seiten liegen in derselben Grid-Zelle; der Inhaltsbereich ist damit
+        # so groß wie die größte Seite und springt beim Wechseln nicht.
+        tab_bar = Frame(win, bg="#C0C0C0")
+        tab_bar.pack(side="top", fill="x", padx=10, pady=(10, 0))
+        body = Frame(win, bg="#C0C0C0", relief="raised", borderwidth=2)
+        pages: dict[str, Frame] = {}
+        page_var = StringVar(value=getattr(type(self), "_last_tab", _TABS[0]))
+
+        def _show_page():
+            type(self)._last_tab = page_var.get()
+            pages[page_var.get()].tkraise()
+
+        for name in _TABS:
+            page = Frame(body, bg="#C0C0C0", padx=8, pady=8)
+            page.grid(row=0, column=0, sticky="nsew")
+            pages[name] = page
+            Radiobutton(
+                tab_bar,
+                text=name,
+                value=name,
+                variable=page_var,
+                indicatoron=False,
+                command=_show_page,
+                bg="#C0C0C0",
+                selectcolor="#D4D0C8",
+                activebackground="#D4D0C8",
+                fg="black",
+                font=("MS Sans Serif", 10),
+                padx=8,
+                pady=2,
+                borderwidth=2,
+            ).pack(side="left")
+        body.grid_columnconfigure(0, weight=1)
+
+        def _section(page_name: str, title: str) -> LabelFrame:
+            lf = LabelFrame(
+                pages[page_name],
+                text=title,
+                bg="#C0C0C0",
+                fg="black",
+                font=("MS Sans Serif", 10, "bold"),
+                padx=8,
+                pady=6,
+            )
+            lf.pack(fill="x", pady=(0, 6))
+            return lf
+
+        # ── Datenbank (Reiter »Daten«) ──
+        db_frame = _section("Daten", "Datenbank")
 
         Label(db_frame, text="Aktive Datenbank:", **lbl).grid(row=0, column=0, sticky="w", pady=2)
         db_var = Combobox(db_frame, font=("MS Sans Serif", 10), width=35)
@@ -177,7 +274,7 @@ class SettingsDialog:
             _refresh_db_list()
             if self.app.db_conn:
                 default_user_var["values"] = get_all_users(self.app.db_conn)
-                default_proj_var["values"] = get_all_projects(self.app.db_conn)
+                default_proj_var["values"] = _project_choices()
 
         Button(
             btn_row,
@@ -220,110 +317,183 @@ class SettingsDialog:
                 justify="left",
             ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        # ── Benutzer ──
-        user_frame = LabelFrame(
-            win, text="Benutzer & Projekt", bg="#C0C0C0", fg="black", font=("MS Sans Serif", 10, "bold"), padx=8, pady=8
-        )
+        # ════════════════ Reiter »Erfassung« ════════════════
+        user_frame = _section("Erfassung", "Benutzer & Projekt")
 
         Label(user_frame, text="Standard-Benutzer:", **lbl).grid(row=0, column=0, sticky="w", pady=2)
-        default_user_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=20)
-        default_user_var.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
+        default_user_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=24)
+        default_user_var.grid(row=0, column=1, padx=5, pady=2, sticky="w")
         if self.app.db_conn:
             default_user_var["values"] = get_all_users(self.app.db_conn)
-        default_user_var.set(self.app.config.get("default_user", "Hans"))
+        default_user_var.set(self.app.config.get("default_user", ""))
 
         Label(user_frame, text="Standard-Projekt:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
-        default_proj_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=20)
-        default_proj_var.grid(row=1, column=1, padx=5, pady=2, sticky="ew")
-        if self.app.db_conn:
-            default_proj_var["values"] = get_all_projects(self.app.db_conn)
-        default_proj_var.set(self.app.config.get("default_project", "1"))
+        default_proj_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=24)
+        default_proj_var.grid(row=1, column=1, padx=5, pady=2, sticky="w")
 
-        user_frame.grid_columnconfigure(1, weight=1)
+        def _project_choices():
+            return [LAST_PROJECT_LABEL, *(get_all_projects(self.app.db_conn) if self.app.db_conn else [])]
 
-        # ── Dashboard ──
-        dash_frame = LabelFrame(
-            win,
-            text="Auswertung",
-            bg="#C0C0C0",
-            fg="black",
-            font=("MS Sans Serif", 10, "bold"),
-            padx=8,
-            pady=8,
+        default_proj_var["values"] = _project_choices()
+        default_proj_var.set(self.app.config.get("default_project", "") or LAST_PROJECT_LABEL)
+        _ToolTip(default_proj_var, "Beim Start vorgewähltes Projekt — »zuletzt genutztes« merkt sich das letzte")
+
+        rec_frame = _section("Erfassung", "Zeiterfassung")
+        Label(rec_frame, text="Auto-Stop nach Inaktivität (min):", **lbl).grid(row=0, column=0, sticky="w", pady=2)
+        idle_cell = Frame(rec_frame, bg="#C0C0C0")
+        idle_cell.grid(row=0, column=1, columnspan=2, padx=5, pady=2, sticky="w")
+        idle_timeout_var = Spinbox(idle_cell, from_=0, to=1440, width=6, **entry)
+        idle_timeout_var.pack(side="left")
+        idle_timeout_var.delete(0, END)
+        idle_timeout_var.insert(0, str(self.app.idle_timeout_minutes))
+        Label(idle_cell, text="0 = aus", bg="#C0C0C0", fg="#666666", font=("MS Sans Serif", 8)).pack(
+            side="left", padx=(6, 0)
+        )
+        _ToolTip(
+            idle_timeout_var,
+            "Ohne Maus/Tastatur so lange → Sitzung stoppt automatisch.\n"
+            "Der Stopp wird auf den BEGINN der Inaktivität zurückdatiert —\n"
+            "die Abwesenheit zählt nicht als Arbeitszeit.",
         )
 
+        Label(rec_frame, text="Sollzeit (h) Mo–So:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        target_row = Frame(rec_frame, bg="#C0C0C0")
+        target_row.grid(row=1, column=1, columnspan=2, sticky="w", padx=5)
+        target_vars: list[StringVar] = []
+        for i, hours in enumerate(_coerce_target_hours(self.app.config.get("target_hours"))):
+            Label(target_row, text=_WD[i], bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 8)).grid(
+                row=0, column=i, padx=1
+            )
+            var = StringVar(value=_fmt_target(hours))
+            Entry(target_row, textvariable=var, width=4, justify="center", **entry).grid(row=1, column=i, padx=1)
+            target_vars.append(var)
+        _ToolTip(target_row, "Für Soll/Saldo in der Wochenansicht und die Erinnerungen. 7:30 oder 7,5; Feiertage = 0")
+
+        remind_frame = _section("Erfassung", "Erinnerungen & Hinweise")
+        remind_no_timer_var = BooleanVar(value=bool(self.app.config.get("remind_no_timer", True)))
+        remind_window_var = StringVar(value=str(self.app.config.get("remind_window", "08:00-18:00")))
+        remind_transfer_var = BooleanVar(value=bool(self.app.config.get("remind_transfer", True)))
+        arbzg_var = BooleanVar(value=bool(self.app.config.get("arbzg_hints", True)))
+        Checkbutton(
+            remind_frame, text="Erinnern, wenn kein Timer läuft, zwischen", variable=remind_no_timer_var, **chk
+        ).grid(row=0, column=0, sticky="w")
+        Entry(remind_frame, textvariable=remind_window_var, width=12, **entry).grid(row=0, column=1, sticky="w", padx=4)
+        Checkbutton(
+            remind_frame,
+            text="An offene Übertragungen erinnern (Feierabend, Freitag)",
+            variable=remind_transfer_var,
+            **chk,
+        ).grid(row=1, column=0, columnspan=2, sticky="w")
+        arbzg_cb = Checkbutton(
+            remind_frame, text="Arbeitszeitgesetz-Hinweise in der Tagesliste", variable=arbzg_var, **chk
+        )
+        arbzg_cb.grid(row=2, column=0, columnspan=2, sticky="w")
+        _ToolTip(
+            arbzg_cb,
+            f"Markiert Tage mit mehr als {self.app.config.get('arbzg_max_daily_hours', 10)} h, "
+            "zu wenig Pause (30/45 min ab 6/9 h)\n"
+            f"oder weniger als {self.app.config.get('arbzg_rest_hours', 11)} h Ruhezeit. Nur Hinweis, keine Prüfung.",
+        )
+        autostart_var = BooleanVar(value=get_autostart())
+        if autostart_supported():
+            Checkbutton(remind_frame, text="Mit Windows starten", variable=autostart_var, **chk).grid(
+                row=3, column=0, columnspan=2, sticky="w"
+            )
+
+        # ════════════════ Reiter »Anzeige« ════════════════
+        time_frame = _section("Anzeige", "Hauptfenster")
+        # Start/Stop-Liste: Gruppierung nach Projekt (Default) vs. chronologisch.
+        entry_chrono_var = BooleanVar(value=bool(self.app.config.get("entry_list_chronological", False)))
+        chrono_check = Checkbutton(
+            time_frame, text="Einträge chronologisch statt nach Projekt gruppieren", variable=entry_chrono_var, **chk
+        )
+        chrono_check.grid(row=0, column=0, columnspan=3, sticky="w", pady=2)
+        # Bei laufender Session sperren: die Umstellung der Session-Darstellung
+        # soll nicht mitten in einer Session erfolgen (sonst wirkt sie verworfen).
+        if sessions_active:
+            chrono_check.config(state="disabled", disabledforeground="#888888")
+            _ToolTip(chrono_check, "Während einer laufenden Sitzung nicht änderbar")
+
+        # Maximale Höhe des Notizfelds: es wächst mit dem Inhalt bis dorthin.
+        Label(time_frame, text="Notizfeld max. Zeilen:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        note_lines_var = Spinbox(time_frame, from_=1, to=6, width=6, **entry)
+        note_lines_var.grid(row=1, column=1, padx=5, pady=2, sticky="w")
+        note_lines_var.delete(0, END)
+        note_lines_var.insert(0, str(int(self.app.config.get("note_field_max_lines", 4))))
+
+        hol_frame = _section("Anzeige", "Arbeitstage & Feiertage")
+        Label(hol_frame, text="Land (ISO):", **lbl).grid(row=0, column=0, sticky="w", pady=2)
+        holiday_country_var = StringVar(value=str(self.app.config.get("holiday_country", "DE") or "DE"))
+        country_entry = Entry(hol_frame, textvariable=holiday_country_var, width=6, **entry)
+        country_entry.grid(row=0, column=1, padx=5, pady=2, sticky="w")
+        Label(hol_frame, text="Region:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        subdiv_combo = Combobox(hol_frame, font=("MS Sans Serif", 10), width=28, state="readonly")
+        subdiv_combo.grid(row=1, column=1, padx=5, pady=2, sticky="w")
+        _NATIONWIDE = "(nur bundesweite Feiertage)"
+
+        def _subdiv_values(country: str) -> list[str]:
+            if country == "DE":
+                return [_NATIONWIDE, *(f"{code} – {name}" for code, name in DE_SUBDIVISIONS.items())]
+            mod = _try_import_holidays()
+            codes: list[str] = []
+            if mod is not None:
+                with contextlib.suppress(Exception):
+                    codes = sorted(getattr(mod.country_holidays(country), "subdivisions", ()) or ())
+            return [_NATIONWIDE, *codes]
+
+        def _refresh_subdivs(_e=None, keep: str | None = None):
+            values = _subdiv_values(holiday_country_var.get().strip().upper() or "DE")
+            subdiv_combo["values"] = values
+            code = keep if keep is not None else _subdiv_code()
+            match = next((v for v in values if v.split(" ", 1)[0] == code), None) if code else None
+            subdiv_combo.set(match or _NATIONWIDE)
+
+        def _subdiv_code() -> str:
+            val = subdiv_combo.get()
+            return "" if not val or val == _NATIONWIDE else val.split(" ", 1)[0]
+
+        _refresh_subdivs(keep=str(self.app.config.get("holiday_subdiv", "") or "").upper())
+        country_entry.bind("<FocusOut>", _refresh_subdivs)
+        country_entry.bind("<Return>", _refresh_subdivs)
+
+        # Statistik-Optionen: wirken auf die Durchschnitts-/Trend-Auswertungen.
+        # »Wochenend-Arbeit zählen« steuert der Schalter im Dashboard selbst.
+        exclude_weekends_var = BooleanVar(value=bool(self.app.config.get("exclude_weekends_in_averages", True)))
+        include_holidays_var = BooleanVar(value=bool(self.app.config.get("include_holidays_in_exclusion", True)))
+        hol_cb = Checkbutton(hol_frame, text="Feiertage ebenfalls ausnehmen", variable=include_holidays_var, **chk)
+
+        def _sync_hol_cb():
+            hol_cb.config(state="normal" if exclude_weekends_var.get() else "disabled")
+
+        Checkbutton(
+            hol_frame,
+            text="Durchschnitte nur über Arbeitstage",
+            variable=exclude_weekends_var,
+            command=_sync_hol_cb,
+            **chk,
+        ).grid(row=2, column=0, columnspan=2, sticky="w")
+        hol_cb.grid(row=3, column=0, columnspan=2, sticky="w", padx=(20, 0))
+        _sync_hol_cb()
+
+        dash_frame = _section("Anzeige", "Auswertung (Dashboard)")
         Label(dash_frame, text="Port:", **lbl).grid(row=0, column=0, sticky="w", pady=2)
-        port_var = Spinbox(
-            dash_frame, from_=1024, to=65535, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
-        )
+        port_var = Spinbox(dash_frame, from_=1024, to=65535, width=8, **entry)
         port_var.grid(row=0, column=1, padx=5, pady=2, sticky="w")
         port_var.delete(0, END)
         port_var.insert(0, str(self.app.config.get("dashboard_port", 8052)))
-
-        Label(dash_frame, text="Theme:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        Label(dash_frame, text="Farbschema (nach Neustart):", **lbl).grid(row=1, column=0, sticky="w", pady=2)
         theme_var = Combobox(
             dash_frame, font=("MS Sans Serif", 10), width=15, values=["Modern", "Synthwave"], state="readonly"
         )
         theme_var.grid(row=1, column=1, padx=5, pady=2, sticky="w")
         theme_var.set(self.app.config.get("theme", "Modern"))
 
-        # Feiertage (wirken in den Auswertungen).
-        Label(dash_frame, text="Feiertagsland (ISO):", **lbl).grid(row=2, column=0, sticky="w", pady=2)
-        holiday_country_var = StringVar(value=str(self.app.config.get("holiday_country", "DE") or ""))
-        Entry(
-            dash_frame, textvariable=holiday_country_var, font=("MS Sans Serif", 10), width=10, bg="#FFFFFF", fg="black"
-        ).grid(row=2, column=1, padx=5, pady=2, sticky="w")
-        Label(dash_frame, text="Region (optional):", **lbl).grid(row=3, column=0, sticky="w", pady=2)
-        holiday_subdiv_var = StringVar(value=str(self.app.config.get("holiday_subdiv", "") or ""))
-        Entry(
-            dash_frame, textvariable=holiday_subdiv_var, font=("MS Sans Serif", 10), width=10, bg="#FFFFFF", fg="black"
-        ).grid(row=3, column=1, padx=5, pady=2, sticky="w")
-
-        # Statistik-Optionen: wirken auf die Durchschnitts-/Trend-Auswertungen.
-        # Bisher nur per Hand-Edit der config.json erreichbar (cfg-4) — jetzt im
-        # Dialog, da sie konzeptuell zur Auswertung gehören (passend zu den
-        # Feiertagsfeldern darüber).
-        exclude_weekends_var = BooleanVar(value=bool(self.app.config.get("exclude_weekends_in_averages", True)))
-        include_holidays_var = BooleanVar(value=bool(self.app.config.get("include_holidays_in_exclusion", True)))
-        count_weekend_work_var = BooleanVar(value=bool(self.app.config.get("count_weekend_work", False)))
-        for _row, (_text, _var) in enumerate(
-            (
-                ("Wochenenden aus Durchschnitten ausschließen", exclude_weekends_var),
-                ("Feiertage ebenfalls ausschließen", include_holidays_var),
-                ("Wochenend-Arbeit in Auswertungen zählen", count_weekend_work_var),
-            ),
-            start=4,
-        ):
-            Checkbutton(
-                dash_frame,
-                text=_text,
-                variable=_var,
-                bg="#C0C0C0",
-                fg="black",
-                selectcolor="#C0C0C0",
-                activebackground="#C0C0C0",
-                font=("MS Sans Serif", 10),
-            ).grid(row=_row, column=0, columnspan=2, sticky="w", pady=2)
-
-        # ── Pomodoro ──
-        pomodoro_frame = LabelFrame(
-            win, text="Pomodoro & Pausen", bg="#C0C0C0", fg="black", font=("MS Sans Serif", 10, "bold"), padx=8, pady=8
-        )
+        # ════════════════ Reiter »Pomodoro« ════════════════
+        pomodoro_frame = _section("Pomodoro", "Pomodoro & Pausen")
 
         pomodoro_enabled_var = BooleanVar(value=self.app.pomodoro_enabled)
         pomodoro_auto_var = BooleanVar(value=self.app.pomodoro_auto_break)
         pomodoro_sound_enabled_var = BooleanVar(value=self.app.pomodoro_sound_enabled)
-
-        Checkbutton(
-            pomodoro_frame,
-            text="Pomodoro aktiv",
-            variable=pomodoro_enabled_var,
-            bg="#C0C0C0",
-            fg="black",
-            selectcolor="#C0C0C0",
-            activebackground="#C0C0C0",
-            font=("MS Sans Serif", 10),
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=2)
 
         # Spinbox-Grenzen aus der Single Source of Truth (POMODORO_INT_RANGES),
         # damit UI, Save-Check und Loader denselben Bereich verwenden.
@@ -332,74 +502,47 @@ class SettingsDialog:
         _long_lo, _long_hi, _ = POMODORO_INT_RANGES["pomodoro_long_break_minutes"]
         _every_lo, _every_hi, _ = POMODORO_INT_RANGES["pomodoro_long_break_every"]
 
-        Label(pomodoro_frame, text="Arbeitszeit (min):", **lbl).grid(row=1, column=0, sticky="w", pady=2)
-        pomodoro_work_var = Spinbox(
-            pomodoro_frame, from_=_work_lo, to=_work_hi, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
-        )
-        pomodoro_work_var.grid(row=1, column=1, padx=5, pady=2, sticky="w")
-        pomodoro_work_var.delete(0, END)
-        pomodoro_work_var.insert(0, str(self.app.pomodoro_work_minutes))
+        pomo_widgets: list = []
 
-        Label(pomodoro_frame, text="Kurze Pause (min):", **lbl).grid(row=2, column=0, sticky="w", pady=2)
-        pomodoro_break_var = Spinbox(
-            pomodoro_frame, from_=_break_lo, to=_break_hi, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
-        )
-        pomodoro_break_var.grid(row=2, column=1, padx=5, pady=2, sticky="w")
-        pomodoro_break_var.delete(0, END)
-        pomodoro_break_var.insert(0, str(self.app.pomodoro_break_minutes))
+        def _spin(row: int, text: str, lo: int, hi: int, value: int) -> Spinbox:
+            pomo_widgets.append(Label(pomodoro_frame, text=text, **lbl))
+            pomo_widgets[-1].grid(row=row, column=0, sticky="w", pady=2)
+            sb = Spinbox(pomodoro_frame, from_=lo, to=hi, width=6, **entry)
+            sb.grid(row=row, column=1, padx=5, pady=2, sticky="w")
+            sb.delete(0, END)
+            sb.insert(0, str(value))
+            pomo_widgets.append(sb)
+            return sb
 
-        Label(pomodoro_frame, text="Lange Pause (min):", **lbl).grid(row=3, column=0, sticky="w", pady=2)
-        pomodoro_long_break_var = Spinbox(
-            pomodoro_frame, from_=_long_lo, to=_long_hi, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
+        pomodoro_work_var = _spin(1, "Arbeitszeit (min):", _work_lo, _work_hi, self.app.pomodoro_work_minutes)
+        pomodoro_break_var = _spin(2, "Kurze Pause (min):", _break_lo, _break_hi, self.app.pomodoro_break_minutes)
+        pomodoro_long_break_var = _spin(
+            3, "Lange Pause (min):", _long_lo, _long_hi, self.app.pomodoro_long_break_minutes
         )
-        pomodoro_long_break_var.grid(row=3, column=1, padx=5, pady=2, sticky="w")
-        pomodoro_long_break_var.delete(0, END)
-        pomodoro_long_break_var.insert(0, str(self.app.pomodoro_long_break_minutes))
-
-        Label(pomodoro_frame, text="Lange Pause alle N:", **lbl).grid(row=4, column=0, sticky="w", pady=2)
-        pomodoro_every_var = Spinbox(
-            pomodoro_frame, from_=_every_lo, to=_every_hi, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
+        pomodoro_every_var = _spin(
+            4, "Lange Pause alle N Pomodoros:", _every_lo, _every_hi, self.app.pomodoro_long_break_every
         )
-        pomodoro_every_var.grid(row=4, column=1, padx=5, pady=2, sticky="w")
-        pomodoro_every_var.delete(0, END)
-        pomodoro_every_var.insert(0, str(self.app.pomodoro_long_break_every))
-
-        # Hinweis: "Auto-Stop bei Idle" wurde in die Sektion "Zeiterfassung &
-        # Anzeige" verschoben (SO-3) — es ist von der Pomodoro-Technik
-        # unabhängig und wirkt auch bei deaktiviertem Pomodoro.
 
         # POM-04: Diese Checkbox steuert NICHT den Pausenstart (der erfolgt bei
         # aktivem Pomodoro immer), sondern ob die Session NACH der Pause
-        # automatisch fortgesetzt wird (_finish_break). Label entsprechend
-        # benannt, damit es das tatsächliche Verhalten beschreibt.
+        # automatisch fortgesetzt wird (_finish_break).
         _auto_resume_cb = Checkbutton(
-            pomodoro_frame,
-            text="Nach Pause automatisch fortsetzen",
-            variable=pomodoro_auto_var,
-            bg="#C0C0C0",
-            fg="black",
-            selectcolor="#C0C0C0",
-            activebackground="#C0C0C0",
-            font=("MS Sans Serif", 10),
+            pomodoro_frame, text="Nach Pause automatisch fortsetzen", variable=pomodoro_auto_var, **chk
         )
-        _auto_resume_cb.grid(row=0, column=2, columnspan=2, sticky="w", pady=2)
+        _auto_resume_cb.grid(row=5, column=0, columnspan=3, sticky="w", pady=2)
         _ToolTip(_auto_resume_cb, "Session nach Ablauf einer Pomodoro-Pause automatisch weiterlaufen lassen")
+        _sound_cb = Checkbutton(pomodoro_frame, text="Sound aktiv", variable=pomodoro_sound_enabled_var, **chk)
+        _sound_cb.grid(row=6, column=0, columnspan=3, sticky="w", pady=2)
+        pomo_widgets += [_auto_resume_cb, _sound_cb]
 
-        Checkbutton(
-            pomodoro_frame,
-            text="Sound aktiv",
-            variable=pomodoro_sound_enabled_var,
-            bg="#C0C0C0",
-            fg="black",
-            selectcolor="#C0C0C0",
-            activebackground="#C0C0C0",
-            font=("MS Sans Serif", 10),
-        ).grid(row=1, column=2, columnspan=2, sticky="w", pady=2)
-
-        Label(pomodoro_frame, text="Sound Datei:", **lbl).grid(row=3, column=2, sticky="w", pady=2)
-        sound_file_entry = Entry(pomodoro_frame, bg="#FFFFFF", fg="black", font=("MS Sans Serif", 10), width=28)
-        sound_file_entry.grid(row=3, column=3, padx=5, pady=2, sticky="ew")
+        _sound_lbl = Label(pomodoro_frame, text="Sound-Datei:", **lbl)
+        _sound_lbl.grid(row=7, column=0, sticky="w", pady=2)
+        sound_row = Frame(pomodoro_frame, bg="#C0C0C0")
+        sound_row.grid(row=7, column=1, columnspan=2, sticky="w", padx=5)
+        sound_file_entry = Entry(sound_row, width=30, **entry)
+        sound_file_entry.pack(side="left")
         sound_file_entry.insert(0, self.app.pomodoro_sound_local_path)
+        pomo_widgets += [_sound_lbl, sound_file_entry]
 
         def _browse_sound():
             from tkinter import filedialog
@@ -417,8 +560,8 @@ class SettingsDialog:
                 sound_file_entry.delete(0, END)
                 sound_file_entry.insert(0, rel)
 
-        Button(
-            pomodoro_frame,
+        _browse_btn = Button(
+            sound_row,
             text="...",
             command=_browse_sound,
             width=2,
@@ -428,7 +571,8 @@ class SettingsDialog:
             relief="raised",
             borderwidth=1,
             pady=0,
-        ).grid(row=3, column=4, padx=(2, 0), pady=2)
+        )
+        _browse_btn.pack(side="left", padx=(2, 0))
 
         def _preview_sound():
             """Play first 7 seconds of the selected sound file."""
@@ -488,8 +632,8 @@ class SettingsDialog:
 
             threading.Thread(target=_worker, daemon=True).start()
 
-        Button(
-            pomodoro_frame,
+        _play_btn = Button(
+            sound_row,
             text="\u25b6",
             command=_preview_sound,
             width=2,
@@ -499,77 +643,206 @@ class SettingsDialog:
             relief="raised",
             borderwidth=1,
             pady=0,
-        ).grid(row=3, column=5, padx=(2, 0), pady=2)
+        )
+        _play_btn.pack(side="left", padx=(2, 0))
+        pomo_widgets += [_browse_btn, _play_btn]
 
-        pomodoro_frame.grid_columnconfigure(3, weight=1)
+        def _sync_pomodoro():
+            # Ausgegraut statt versteckt: Werte bleiben sichtbar, aber klar inaktiv.
+            state = "normal" if pomodoro_enabled_var.get() else "disabled"
+            for w in pomo_widgets:
+                with contextlib.suppress(Exception):
+                    w.config(state=state)
 
-        # ── Zeiterfassung & Anzeige ──
-        # Bündelt verhaltensbezogene Optionen, die unabhängig von Pomodoro und
-        # vom Dashboard sind: Auto-Stop bei Inaktivität (SO-3) und die
-        # Darstellung der Start/Stop-Liste (SO-4).
-        time_frame = LabelFrame(
-            win,
-            text="Zeiterfassung & Anzeige",
+        Checkbutton(
+            pomodoro_frame, text="Pomodoro aktiv", variable=pomodoro_enabled_var, command=_sync_pomodoro, **chk
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=2)
+        _sync_pomodoro()
+
+        # ════════════════ Reiter »Übertragen & KI« ════════════════
+        tr_frame = _section("Übertragen & KI", "Übertragen ins Firmensystem")
+        _round_labels = {0: "keine", **{m: f"auf {m} min" for m in TRANSFER_ROUND_STEPS if m}}
+        Label(tr_frame, text="Rundung je Projekt und Tag:", **lbl).grid(row=0, column=0, sticky="w", pady=2)
+        round_combo = Combobox(
+            tr_frame, font=("MS Sans Serif", 10), width=10, state="readonly", values=list(_round_labels.values())
+        )
+        round_combo.grid(row=0, column=1, padx=5, pady=2, sticky="w")
+        round_combo.set(_round_labels.get(int(self.app.config.get("transfer_round_minutes", 0) or 0), "keine"))
+        _mode_labels = {"nearest": "kaufmännisch", "up": "aufrunden"}
+        round_mode_combo = Combobox(
+            tr_frame, font=("MS Sans Serif", 10), width=12, state="readonly", values=list(_mode_labels.values())
+        )
+        round_mode_combo.grid(row=0, column=2, padx=5, pady=2, sticky="w")
+        round_mode_combo.set(_mode_labels.get(self.app.config.get("transfer_round_mode", "nearest"), "kaufmännisch"))
+        Label(tr_frame, text="Zeitformat beim Kopieren:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        _fmt_labels = {"hm": "1:30 (Std:Min)", "decimal": "1,50 (Dezimal)"}
+        fmt_combo = Combobox(
+            tr_frame, font=("MS Sans Serif", 10), width=14, state="readonly", values=list(_fmt_labels.values())
+        )
+        fmt_combo.grid(row=1, column=1, columnspan=2, padx=5, pady=2, sticky="w")
+        fmt_combo.set(_fmt_labels.get(self.app.config.get("transfer_time_format", "hm"), "1:30 (Std:Min)"))
+        Label(
+            tr_frame,
+            text="Gerundet wird nur in der Übertragen-Ansicht — gespeichert bleibt minutengenau.",
             bg="#C0C0C0",
-            fg="black",
-            font=("MS Sans Serif", 10, "bold"),
-            padx=8,
-            pady=8,
+            fg="#666666",
+            font=("MS Sans Serif", 8),
+        ).grid(row=2, column=0, columnspan=3, sticky="w")
+
+        ai_frame = _section("Übertragen & KI", "KI-Assistent (optional)")
+        ai_enabled_var = BooleanVar(value=bool(self.app.config.get("ai_enabled", False)))
+        _prov_labels = {"anthropic": "Anthropic (Claude)", "openai": "OpenAI-kompatibel / lokal (Ollama)"}
+        ai_provider_combo = Combobox(
+            ai_frame, font=("MS Sans Serif", 10), width=30, state="readonly", values=list(_prov_labels.values())
+        )
+        ai_provider_combo.set(
+            _prov_labels.get(self.app.config.get("ai_provider", "anthropic"), _prov_labels["anthropic"])
+        )
+        ai_url_var = StringVar(value=str(self.app.config.get("ai_base_url", "") or ""))
+        ai_model_var = StringVar(value=str(self.app.config.get("ai_model", "") or ""))
+        ai_key_var = StringVar(value="")
+        # Gespeicherter Schlüssel wird nie angezeigt — nur sein Status.
+        key_state = {"stored": str(self.app.config.get("ai_api_key", "") or ""), "clear": False}
+
+        def _provider() -> str:
+            return next((k for k, v in _prov_labels.items() if v == ai_provider_combo.get()), "anthropic")
+
+        Checkbutton(
+            ai_frame,
+            text="Aktiv — Knopf »KI...« in der Übertragen-Ansicht und im Rechtsklickmenü",
+            variable=ai_enabled_var,
+            **chk,
+        ).grid(row=0, column=0, columnspan=3, sticky="w")
+        Label(ai_frame, text="Anbieter:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        ai_provider_combo.grid(row=1, column=1, columnspan=2, padx=5, pady=2, sticky="w")
+        Label(ai_frame, text="Modell:", **lbl).grid(row=2, column=0, sticky="w", pady=2)
+        Entry(ai_frame, textvariable=ai_model_var, width=24, **entry).grid(row=2, column=1, padx=5, pady=2, sticky="w")
+        Label(ai_frame, text="Adresse (leer = Standard):", **lbl).grid(row=3, column=0, sticky="w", pady=2)
+        Entry(ai_frame, textvariable=ai_url_var, width=32, **entry).grid(
+            row=3, column=1, columnspan=2, padx=5, pady=2, sticky="w"
+        )
+        Label(ai_frame, text="API-Schlüssel:", **lbl).grid(row=4, column=0, sticky="w", pady=2)
+        key_row = Frame(ai_frame, bg="#C0C0C0")
+        key_row.grid(row=4, column=1, columnspan=2, sticky="w", padx=5)
+        Entry(key_row, textvariable=ai_key_var, width=24, show="*", **entry).pack(side="left")
+        key_status = Label(ai_frame, text="", bg="#C0C0C0", fg="#666666", font=("MS Sans Serif", 8), justify="left")
+        key_status.grid(row=5, column=0, columnspan=3, sticky="w")
+
+        def _key_status_text():
+            env_key, src = ai_assist.resolve_api_key({"ai_provider": _provider(), "ai_api_key": ""})
+            if env_key:
+                return f"Schlüssel kommt aus {src.removeprefix('Umgebungsvariable ')} (Umgebungsvariable)."
+            if ai_key_var.get().strip():
+                return "Neuer Schlüssel wird beim Speichern übernommen."
+            if key_state["stored"] and not key_state["clear"]:
+                if not ai_assist.unprotect_key(key_state["stored"]):
+                    return "Gespeicherter Schlüssel ist hier nicht lesbar (anderes Konto/Rechner) — bitte neu eingeben."
+                how = "verschlüsselt (Windows-Konto)" if key_state["stored"].startswith("dpapi:") else "unverschlüsselt"
+                return f"Schlüssel gespeichert — {how}."
+            if _provider() == "openai":
+                return "Lokale Modelle (Ollama/LM Studio) brauchen keinen Schlüssel."
+            return "Kein Schlüssel hinterlegt."
+
+        def _refresh_key_status(*_a):
+            key_status.config(text=_key_status_text())
+
+        def _clear_key():
+            key_state["clear"] = True
+            ai_key_var.set("")
+            _refresh_key_status()
+
+        Button(key_row, text="Entfernen", command=_clear_key, **btn).pack(side="left", padx=(4, 0))
+        ai_key_var.trace_add("write", _refresh_key_status)
+
+        def _on_provider(_e=None):
+            prov = _provider()
+            # Modell-Vorschlag nur tauschen, wenn noch der Default des anderen Anbieters drinsteht.
+            if ai_model_var.get().strip() in ("", *ai_assist.DEFAULT_MODELS.values()):
+                ai_model_var.set(ai_assist.DEFAULT_MODELS[prov])
+            _refresh_key_status()
+
+        ai_provider_combo.bind("<<ComboboxSelected>>", _on_provider)
+        _refresh_key_status()
+        _ToolTip(
+            key_row,
+            "Wird nicht im Klartext gespeichert: unter Windows an Ihr Benutzerkonto gebunden\n"
+            "verschlüsselt (DPAPI). Alternativ Umgebungsvariable WOTITI_AI_KEY / ANTHROPIC_API_KEY.",
         )
 
-        Label(time_frame, text="Auto-Stop bei Idle (min, 0=aus):", **lbl).grid(row=0, column=0, sticky="w", pady=2)
-        idle_timeout_var = Spinbox(
-            time_frame, from_=0, to=1440, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
-        )
-        idle_timeout_var.grid(row=0, column=1, padx=5, pady=2, sticky="w")
-        idle_timeout_var.delete(0, END)
-        idle_timeout_var.insert(0, str(self.app.idle_timeout_minutes))
+        def _test_ai():
+            try:
+                cfg = _ai_config_from_form()
+            except ai_assist.AIError as e:
+                key_status.config(text=str(e))
+                return
+            key_status.config(text="Teste Verbindung...")
 
-        # Start/Stop-Liste: Gruppierung nach Projekt (Default) vs. chronologisch.
-        entry_chrono_var = BooleanVar(value=bool(self.app.config.get("entry_list_chronological", False)))
-        chrono_check = Checkbutton(
-            time_frame,
-            text="Einträge chronologisch statt nach Projekt gruppieren",
-            variable=entry_chrono_var,
+            def _done(text, err):
+                if key_status.winfo_exists():
+                    key_status.config(text=f"Fehler: {err}" if err else f"Verbindung ok — Antwort: {text[:60]}")
+
+            ai_assist.complete_async(self.app.master, cfg, "Projekt: Test\nStichpunkte:\nVerbindungstest", _done)
+
+        Button(ai_frame, text="Verbindung testen", command=_test_ai, **btn).grid(
+            row=6, column=0, sticky="w", pady=(4, 0)
+        )
+        Label(
+            ai_frame,
+            text="Gesendet werden nur Stichpunkte + Projekt — Vorschau vor jedem Senden.",
             bg="#C0C0C0",
-            fg="black",
-            selectcolor="#C0C0C0",
-            activebackground="#C0C0C0",
-            font=("MS Sans Serif", 10),
-        )
-        chrono_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
-        # Bei laufender Session sperren: die Umstellung der Session-Darstellung
-        # soll nicht mitten in einer Session erfolgen (sonst wirkt sie verworfen).
-        if sessions_active:
-            chrono_check.config(state="disabled", fg="#888888", disabledforeground="#888888")
-            Label(
-                time_frame,
-                text="Während einer laufenden Session nicht änderbar — bitte zuerst stoppen.",
-                bg="#C0C0C0",
-                fg="#B00020",
-                font=("MS Sans Serif", 9, "italic"),
-                wraplength=480,
-                justify="left",
-            ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 2))
+            fg="#666666",
+            font=("MS Sans Serif", 8),
+        ).grid(row=6, column=1, columnspan=2, sticky="w", padx=5, pady=(4, 0))
 
-        # Anzeigehöhe des Notizfelds (rein visuell, Inhalt bleibt einzeilig).
-        Label(time_frame, text="Notizfeld-Höhe (Zeilen):", **lbl).grid(row=3, column=0, sticky="w", pady=2)
-        note_lines_var = Spinbox(
-            time_frame, from_=1, to=6, width=8, font=("MS Sans Serif", 10), bg="#FFFFFF", fg="black"
-        )
-        note_lines_var.grid(row=3, column=1, padx=5, pady=2, sticky="w")
-        note_lines_var.delete(0, END)
-        note_lines_var.insert(0, str(int(self.app.config.get("note_field_lines", 2))))
-        time_frame.grid_columnconfigure(1, weight=1)
+        def _ai_config_from_form() -> dict | None:
+            new_key = ai_key_var.get().strip()
+            stored = "" if key_state["clear"] else key_state["stored"]
+            return {
+                "ai_enabled": bool(ai_enabled_var.get()),
+                "ai_provider": _provider(),
+                "ai_base_url": ai_url_var.get().strip(),
+                "ai_model": ai_model_var.get().strip() or ai_assist.DEFAULT_MODELS[_provider()],
+                "ai_api_key": ai_assist.protect_key(new_key) if new_key else stored,
+            }
 
         # ── Verwaltung (Benutzer/Projekte archivieren) ──
         # Ersetzt das frühere Benutzerverwaltungs-Fenster: Hinzufügen passiert
         # weiterhin schlank über die Comboboxen im Hauptfenster; hier kann man
         # Einträge aus den Auswahl-Listen AUSBLENDEN (archivieren) und wieder
         # einblenden. Daten (Events, Notizen, Statistik) bleiben unangetastet.
-        mgmt_frame = LabelFrame(
-            win, text="Verwaltung", bg="#C0C0C0", fg="black", font=("MS Sans Serif", 10, "bold"), padx=8, pady=8
-        )
+        # ── Backup ──
+        backup_frame = _section("Daten", "Tägliches Backup")
+        Label(backup_frame, text="Ordner:", **lbl).grid(row=0, column=0, sticky="w", pady=2)
+        backup_dir_var = StringVar(value=str(self.app.config.get("backup_dir", "") or ""))
+        backup_entry = Entry(backup_frame, textvariable=backup_dir_var, width=34, **entry)
+        backup_entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
+        _ToolTip(backup_entry, "Leer = Ordner »backups« neben der Datenbank. Netzlaufwerk/OneDrive möglich.")
+
+        def _browse_backup():
+            from tkinter import filedialog
+
+            path = filedialog.askdirectory(initialdir=self.app.backup_dir(), parent=win)
+            if path:
+                backup_dir_var.set(path)
+
+        def _open_backup():
+            path = backup_dir_var.get().strip() or self.app.backup_dir(default_only=True)
+            try:
+                os.makedirs(path, exist_ok=True)
+                open_path(path)
+            except OSError as e:
+                messagebox.showwarning("Backup-Ordner", f"Ordner konnte nicht geöffnet werden:\n{e}", parent=win)
+
+        Button(backup_frame, text="...", command=_browse_backup, **btn).grid(row=0, column=2, padx=(0, 4))
+        Button(backup_frame, text="Öffnen", command=_open_backup, **btn).grid(row=0, column=3)
+        Label(backup_frame, text="Aufbewahren (Tage):", **lbl).grid(row=1, column=0, sticky="w", pady=2)
+        backup_keep_var = Spinbox(backup_frame, from_=1, to=365, width=6, **entry)
+        backup_keep_var.grid(row=1, column=1, padx=5, pady=2, sticky="w")
+        backup_keep_var.delete(0, END)
+        backup_keep_var.insert(0, str(int(self.app.config.get("backup_keep", 7))))
+        backup_frame.grid_columnconfigure(1, weight=1)
+
+        mgmt_frame = _section("Daten", "Verwaltung (aus Auswahllisten ausblenden)")
         show_archived_var = BooleanVar(value=False)
         mgmt_lists: dict[str, Listbox] = {}
         mgmt_rows: dict[str, list[tuple[str, bool, int]]] = {"users": [], "projects": []}
@@ -631,7 +904,7 @@ class SettingsDialog:
 
         for col, (kind, title) in enumerate((("users", "Benutzer"), ("projects", "Projekte"))):
             Label(mgmt_frame, text=f"{title}:", **lbl).grid(row=0, column=col, sticky="w", padx=(0, 8))
-            listbox = Listbox(mgmt_frame, bg="#FFFFFF", fg="black", font=("MS Sans Serif", 9), height=4, width=28)
+            listbox = Listbox(mgmt_frame, bg="#FFFFFF", fg="black", font=("MS Sans Serif", 9), height=3, width=28)
             listbox.grid(row=1, column=col, sticky="nsew", padx=(0, 8), pady=2)
             mgmt_lists[kind] = listbox
             Button(mgmt_frame, text="Aus-/Einblenden", command=lambda k=kind: _toggle_archived(k), **btn).grid(
@@ -663,11 +936,11 @@ class SettingsDialog:
         # Bewusst nur eine Zeile: Pfad + Öffnen (der frühere eingebettete
         # Log-Viewer machte den Dialog fast bildschirmhoch). Für Live-Meldungen
         # gibt es die Konsole im Hauptfenster.
-        dev_frame = LabelFrame(
-            win, text="Entwickler", bg="#C0C0C0", fg="black", font=("MS Sans Serif", 10, "bold"), padx=8, pady=8
-        )
+        dev_frame = _section("Daten", "Protokoll")
         log_path = os.path.join(PATH_TO_DATA, "wotiti.log")
-        Label(dev_frame, text=f"Logdatei: {log_path}", **lbl).grid(row=0, column=0, sticky="w")
+        _log_lbl = Label(dev_frame, text="Logdatei: wotiti.log (im Datenordner)", **lbl)
+        _log_lbl.grid(row=0, column=0, sticky="w")
+        _ToolTip(_log_lbl, log_path)
 
         def _open_log():
             try:
@@ -688,13 +961,8 @@ class SettingsDialog:
         action_frame = Frame(win, bg="#C0C0C0")
         action_frame.pack(side="bottom", fill="x", padx=10, pady=(10, 10))
 
-        # ── Sektionen in task-basierter Reihenfolge packen (SO-9) ──
-        # Top-to-bottom nach Änderungshäufigkeit: häufig angepasste Optionen
-        # oben, einmalig/gesperrtes (Datenbank, Verwaltung) sowie die
-        # Log-Zeile (Entwickler) unten.
-        sections = [user_frame, pomodoro_frame, time_frame, dash_frame, db_frame, mgmt_frame, dev_frame]
-        for i, section in enumerate(sections):
-            section.pack(fill="x", padx=10, pady=(10, 5) if i == 0 else 5)
+        body.pack(side="top", fill="both", expand=True, padx=10)
+        _show_page()
 
         def _save():
             # Lazy-Import: app.py importiert dieses Modul auf Modulebene —
@@ -717,6 +985,19 @@ class SettingsDialog:
                     parent=win,
                 )
                 return
+            # Tippfehler im (frei editierbaren) Pfad legte früher still eine
+            # neue, leere DB an und schrieb sie in die Config — wie beim
+            # »Laden« erst nachfragen.
+            if (
+                db_would_change
+                and not os.path.isfile(new_db)
+                and not messagebox.askyesno(
+                    "Datenbank nicht gefunden",
+                    f"Unter diesem Pfad gibt es keine Datenbank:\n{new_db}\n\nNeue, leere Datenbank anlegen?",
+                    parent=win,
+                )
+            ):
+                return
             if not new_port.isdigit() or not (1024 <= int(new_port) <= 65535):
                 messagebox.showwarning("Ungültiger Port", "Port muss zwischen 1024 und 65535 liegen.", parent=win)
                 return
@@ -738,10 +1019,68 @@ class SettingsDialog:
                     )
                     return
 
-            idle_timeout_raw = idle_timeout_var.get().strip()
-            if not idle_timeout_raw.isdigit():
-                messagebox.showwarning("Ungültiger Wert", "Idle-Timeout muss eine Zahl ≥ 0 sein (0 = aus).", parent=win)
+            targets = [_parse_target(v.get()) for v in target_vars]
+            if any(t is None for t in targets):
+                page_var.set("Erfassung")
+                _show_page()
+                messagebox.showwarning(
+                    "Ungültige Sollzeit", "Sollzeit je Tag als 8, 7,5 oder 7:30 eingeben (0–24 h).", parent=win
+                )
                 return
+            remind_window = remind_window_var.get().strip()
+            if remind_no_timer_var.get() and parse_time_range(remind_window) is None:
+                page_var.set("Erfassung")
+                _show_page()
+                messagebox.showwarning(
+                    "Ungültiges Zeitfenster",
+                    "Zeitfenster für die Erinnerung z. B. als 08:00-18:00 eingeben.",
+                    parent=win,
+                )
+                return
+            backup_keep_raw = backup_keep_var.get().strip()
+            if not backup_keep_raw.isdigit() or not (1 <= int(backup_keep_raw) <= 365):
+                messagebox.showwarning("Ungültiger Wert", "Backups: 1 bis 365 Tage aufbewahren.", parent=win)
+                return
+            backup_dir = backup_dir_var.get().strip()
+            if backup_dir and not os.path.isdir(backup_dir):
+                try:
+                    os.makedirs(backup_dir, exist_ok=True)
+                except OSError as e:
+                    messagebox.showwarning(
+                        "Backup-Ordner", f"Ordner kann nicht angelegt werden:\n{backup_dir}\n{e}", parent=win
+                    )
+                    return
+            try:
+                ai_cfg = _ai_config_from_form()
+            except ai_assist.AIError as e:
+                messagebox.showwarning("API-Schlüssel", str(e), parent=win)
+                return
+
+            idle_timeout_raw = idle_timeout_var.get().strip()
+            if not idle_timeout_raw.isdigit() or int(idle_timeout_raw) > 1440:
+                # Obergrenze wie _validate_config — sonst würde ein zu großer
+                # Wert gespeichert und beim nächsten Start still auf 120 gesetzt.
+                messagebox.showwarning(
+                    "Ungültiger Wert", "Idle-Timeout muss zwischen 0 und 1440 Minuten liegen (0 = aus).", parent=win
+                )
+                return
+
+            # Feiertags-Region prüfen: ein unbekannter Code (z. B. Tippfehler)
+            # schaltete sonst ALLE Feiertage ab, auch die bundesweiten.
+            hol_country = holiday_country_var.get().strip().upper() or "DE"
+            hol_subdiv = _subdiv_code()
+            hol_mod = _try_import_holidays()
+            if hol_mod is not None:
+                try:
+                    hol_mod.country_holidays(hol_country, subdiv=hol_subdiv or None)
+                except Exception:  # noqa: BLE001 — NotImplementedError/KeyError je nach Version
+                    messagebox.showwarning(
+                        "Ungültige Feiertags-Region",
+                        f"Land »{hol_country}« / Region »{hol_subdiv}« ist unbekannt.\n"
+                        "Beispiele: DE / NW, BY, BW, HE, NI (leer = nur bundesweite Feiertage).",
+                        parent=win,
+                    )
+                    return
 
             note_lines_raw = note_lines_var.get().strip()
             if not note_lines_raw.isdigit() or not (1 <= int(note_lines_raw) <= 6):
@@ -766,8 +1105,12 @@ class SettingsDialog:
             new_config = {
                 **self.app.config,
                 "database_path": new_db if new_db else self.app._db_path,
-                "default_user": default_user_var.get().strip() or "Hans",
-                "default_project": (dp if (dp := default_proj_var.get().strip()) and dp != NEW_PROJECT_LABEL else "1"),
+                "default_user": default_user_var.get().strip() or self.app.config.get("default_user") or "Benutzer",
+                "default_project": (
+                    dp
+                    if (dp := default_proj_var.get().strip()) and dp not in (NEW_PROJECT_LABEL, LAST_PROJECT_LABEL)
+                    else ""
+                ),
                 "dashboard_port": int(new_port),
                 "theme": theme_var.get(),
                 "pomodoro_enabled": bool(pomodoro_enabled_var.get()),
@@ -779,14 +1122,33 @@ class SettingsDialog:
                 "pomodoro_sound_enabled": bool(pomodoro_sound_enabled_var.get()),
                 "pomodoro_sound_local_path": sound_path,
                 "idle_timeout_minutes": int(idle_timeout_raw),
-                "note_field_lines": int(note_lines_raw),
-                "holiday_country": holiday_country_var.get().strip() or "DE",
-                "holiday_subdiv": holiday_subdiv_var.get().strip(),
+                "note_field_max_lines": int(note_lines_raw),
+                "holiday_country": hol_country,
+                "holiday_subdiv": hol_subdiv,
                 "entry_list_chronological": bool(entry_chrono_var.get()),
                 "exclude_weekends_in_averages": bool(exclude_weekends_var.get()),
                 "include_holidays_in_exclusion": bool(include_holidays_var.get()),
-                "count_weekend_work": bool(count_weekend_work_var.get()),
+                "target_hours": [float(t) for t in targets],
+                "remind_no_timer": bool(remind_no_timer_var.get()),
+                "remind_window": remind_window,
+                "remind_transfer": bool(remind_transfer_var.get()),
+                "arbzg_hints": bool(arbzg_var.get()),
+                "transfer_round_minutes": next((m for m, t in _round_labels.items() if t == round_combo.get()), 0),
+                "transfer_round_mode": next(
+                    (m for m, t in _mode_labels.items() if t == round_mode_combo.get()), "nearest"
+                ),
+                "transfer_time_format": next((m for m, t in _fmt_labels.items() if t == fmt_combo.get()), "hm"),
+                "backup_dir": backup_dir,
+                "backup_keep": int(backup_keep_raw),
+                **ai_cfg,
             }
+            autostart_changed = autostart_supported() and bool(autostart_var.get()) != get_autostart()
+            if autostart_changed and not set_autostart(bool(autostart_var.get())):
+                self.app.write("Autostart konnte nicht geändert werden — Details im Log.", error=True)
+            prev_port = int(self.app.config.get("dashboard_port", 8052))
+            # Getippte, ungespeicherte Notiz sichern, bevor ein DB-Wechsel sie
+            # in die NEUE Datenbank schreiben würde.
+            self.app._flush_pending_note()
             if self.app._save_config_safe(new_config):
                 logger.info(
                     "Einstellungen gespeichert: theme=%s, port=%s, db=%s",
@@ -806,8 +1168,9 @@ class SettingsDialog:
             self.app.pomodoro_sound_local_path = str(
                 new_config.get("pomodoro_sound_local_path", "sounds/StartupSound.wav")
             ).strip()
-            self.app.idle_timeout_minutes = int(new_config.get("idle_timeout_minutes", 120))
-            self.app.note_entry.configure(height=int(new_config.get("note_field_lines", 2)))
+            self.app.idle_timeout_minutes = int(new_config.get("idle_timeout_minutes", 60))
+            self.app._autosize_note_entry()
+            self.app._sync_ai_menu()
             self.app._preload_sound()
 
             self.app._reconcile_pomodoro_runtime(was_pomodoro_enabled)
@@ -822,6 +1185,14 @@ class SettingsDialog:
             if db_changed and self.app._open_database(new_config["database_path"]):
                 self.app.write(f"Datenbank gewechselt: {self.app._db_path}")
                 logger.info("Datenbank gewechselt: %s → %s", old_path, self.app._db_path)
+            elif db_changed:
+                # Öffnen fehlgeschlagen: den kaputten Pfad nicht in der Config
+                # stehen lassen (sonst startet die App beim nächsten Mal damit).
+                new_config["database_path"] = old_path
+                self.app._save_config_safe(new_config)
+                if os.path.isfile(old_path):
+                    self.app._open_database(old_path)
+                db_changed = False
 
             self.app._combobox_dirty = True
             self.app._refresh_comboboxes(force=True)
@@ -831,17 +1202,18 @@ class SettingsDialog:
             # wegdrehen und die Session verwaisen lassen.
             if not any(self.app.session_active.values()) and not self.app._break_active:
                 self.app.name_entry.set(new_config["default_user"])
-                self.app._set_project(new_config["default_project"])
+                self.app._set_project(self.app._startup_project())
             # Nach DB-Wechsel auf den jüngsten Tag mit Daten springen, damit die
             # neue Datenbank sofort sichtbar geladen ist (nicht auf einem leeren Tag).
             if db_changed:
                 self.app._jump_to_latest_data_date(new_config["default_user"])
             self.app._force_date_refresh()
 
-            if int(new_port) != self.app._stats_port:
-                self.app.write(
-                    f"Port-Änderung ({self.app._stats_port} → {new_port}) wird beim nächsten App-Start wirksam."
-                )
+            # Nur melden, wenn der Port wirklich geändert wurde — _stats_port
+            # ist der tatsächlich belegte Port (Ausweichen bei Belegung) und
+            # wich sonst bei JEDEM Speichern vom konfigurierten ab.
+            if int(new_port) != prev_port:
+                self.app.write(f"Port-Änderung ({prev_port} → {new_port}) wird beim nächsten App-Start wirksam.")
 
             win.destroy()
 

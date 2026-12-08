@@ -50,11 +50,14 @@ def _idle_seconds_windows() -> float | None:
         info.cbSize = ctypes.sizeof(info)
         if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
             return None
-        tick = ctypes.windll.kernel32.GetTickCount()
-        # GetTickCount läuft nach ~49.7 Tagen über; bei Überlauf konservativ 0.
-        millis = tick - info.dwTime
-        if millis < 0:
-            return 0.0
+        get_tick = ctypes.windll.kernel32.GetTickCount
+        # Ohne restype liefert ctypes ein vorzeichenbehaftetes c_int: ab ~24,9
+        # Tagen Uptime (Fast Startup setzt sie beim „Herunterfahren" nicht
+        # zurück) würde der Tick negativ und die Idle-Erkennung lieferte
+        # dauerhaft 0. Beide Werte sind 32-Bit-Millisekunden-Zähler — die
+        # Differenz modulo 2^32 ist auch über den 49,7-Tage-Überlauf korrekt.
+        get_tick.restype = ctypes.c_uint32
+        millis = (get_tick() - info.dwTime) & 0xFFFFFFFF
         return millis / 1000.0
     except Exception as e:  # noqa: BLE001
         _warn_once(f"Idle-Erkennung (Windows) nicht verfügbar: {e}")

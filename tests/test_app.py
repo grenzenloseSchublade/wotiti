@@ -81,8 +81,8 @@ def test_new_project_sentinel_in_combobox(app_instance):
 
 
 def test_idle_timeout_config_default(app_instance):
-    """Ohne expliziten Config-Wert gilt der Default von 120 Minuten."""
-    assert app_instance.idle_timeout_minutes == 120
+    """Ohne expliziten Config-Wert gilt der Default von 60 Minuten."""
+    assert app_instance.idle_timeout_minutes == 60
 
 
 def test_idle_timeout_config_custom_value():
@@ -867,9 +867,38 @@ def test_shortcut_guard_blocks_during_modal_grab(app_instance):
     assert fired == [1]
 
 
-def test_note_field_height_from_config(app_instance):
-    """Das Notizfeld übernimmt die konfigurierte Zeilenzahl (Default 2)."""
-    assert int(app_instance.note_entry.cget("height")) == int(app_instance.config.get("note_field_lines", 2)) == 2
+def test_note_field_grows_with_content_up_to_max(app_instance):
+    """Leer = 1 Zeile; mit Inhalt wächst das Feld, gedeckelt durch note_field_max_lines."""
+    w = app_instance.note_entry
+    app_instance.master.update_idletasks()
+    assert int(w.cget("height")) == 1
+    app_instance.config["note_field_max_lines"] = 3
+    w.insert("1.0", "eins\nzwei\ndrei\nvier\nfünf")
+    app_instance.master.update_idletasks()
+    app_instance._on_note_typing()
+    assert int(w.cget("height")) == 3
+    w.delete("1.0", END)
+    app_instance._on_note_typing()
+    assert int(w.cget("height")) == 1
+
+
+def test_note_counter_appears_near_limit(app_instance):
+    w = app_instance.note_entry
+    w.insert("1.0", " ".join(["wort"] * 10))
+    app_instance._on_note_typing()
+    assert app_instance._note_counter_label.cget("text") == ""
+    w.delete("1.0", END)
+    w.insert("1.0", " ".join(["wort"] * 50))
+    app_instance._on_note_typing()
+    assert "50/44" in app_instance._note_counter_label.cget("text")
+
+
+def test_note_escape_discards_unsaved_change(app_instance):
+    app_instance._load_note()
+    loaded = app_instance._note_loaded_text
+    app_instance.note_entry.insert("end-1c", " getippt")
+    app_instance._on_note_escape()
+    assert app_instance.note_entry.get("1.0", "end-1c") == loaded
 
 
 def test_note_navigation_bindings_present(app_instance):
@@ -1779,11 +1808,11 @@ def test_editor_invalid_hhmm_blocks_save(app_instance, monkeypatch):
     win = _find_editor(app_instance)
     start_entry = _editor_entries(win)[1]
     start_entry.delete(0, END)
-    start_entry.insert(0, "9 Uhr")
+    start_entry.insert(0, "neun")  # nicht als Uhrzeit erkennbar
     _invoke_editor_button(win, "Speichern")
 
     warnings = [a for kind, a in calls if kind == "warning"]
-    assert warnings and "Startzeit" in warnings[0][1]
+    assert warnings and "Start" in warnings[0][1]
     assert win.winfo_exists()  # Dialog bleibt offen, nichts gespeichert
     assert _user_events(app_instance, name) == [
         ("start", "2026-06-23 09:00:00"),
@@ -1824,7 +1853,7 @@ def test_editor_invalid_date_blocks_save(app_instance, monkeypatch):
     win = _find_editor(app_instance)
     date_entry = _editor_entries(win)[0]
     date_entry.delete(0, END)
-    date_entry.insert(0, "23.06.2026")  # falsches Format
+    date_entry.insert(0, "31.02.2026")  # kein gültiges Datum
     _invoke_editor_button(win, "Speichern")
 
     warnings = [a for kind, a in calls if kind == "warning"]
@@ -2374,11 +2403,12 @@ def test_get_project_unknown_asks_no_aborts(app_instance, monkeypatch):
 def test_start_session_with_case_variant_uses_existing_user(app_instance, monkeypatch):
     """End-to-End: Start mit „hans" trackt auf den bestehenden „Hans" —
     es entsteht KEIN zweiter Benutzer und keine Rückfrage."""
-    from db_helper import check_project, get_all_users
+    from db_helper import check_project, check_user, get_all_users
 
     check_project(app_instance.db_conn, "1")  # Projekt existiert bereits
+    check_user(app_instance.db_conn, "Hans")  # Bestands-Benutzer
     asks = _patch_askyesno_recording(monkeypatch)
-    app_instance.name_entry.set("hans")  # Bestands-„Hans" kommt aus default_user
+    app_instance.name_entry.set("hans")
     app_instance.project_entry.set("1")
     app_instance.start_session()
     assert asks == []
@@ -2482,3 +2512,188 @@ def test_sync_dot_survives_long_error_message(app_instance):
     app_instance._flag_error_feedback("X" * 200)
     app_instance.master.update()
     assert app_instance._sync_canvas.winfo_ismapped()
+
+
+def test_editor_accepts_tolerant_time_and_date(app_instance, monkeypatch):
+    """„9.30" / „11" / „23.06.2026" werden verstanden statt abgelehnt."""
+    _patch_messageboxes(monkeypatch)
+    name = "ed_tolerant"
+    _log_closed_session(app_instance, name)
+    _view_day(app_instance, name, "23-06-2026")
+
+    app_instance._edit_event(session=app_instance._day_sessions[0])
+    win = _find_editor(app_instance)
+    date_entry, start_entry, end_entry = _editor_entries(win)[:3]
+    date_entry.delete(0, END)
+    date_entry.insert(0, "23.06.2026")
+    start_entry.delete(0, END)
+    start_entry.insert(0, "9.30")
+    end_entry.delete(0, END)
+    end_entry.insert(0, "11")
+    _invoke_editor_button(win, "Speichern")
+
+    assert _user_events(app_instance, name) == [
+        ("start", "2026-06-23 09:30:00"),
+        ("stop", "2026-06-23 11:00:00"),
+    ]
+
+
+def test_editor_end_as_duration(app_instance, monkeypatch):
+    """Ende-Feld nimmt eine Dauer: Start 09:00 + „1h30" → 10:30."""
+    _patch_messageboxes(monkeypatch)
+    name = "ed_duration"
+    _log_closed_session(app_instance, name)
+    _view_day(app_instance, name, "23-06-2026")
+
+    app_instance._edit_event(session=app_instance._day_sessions[0])
+    win = _find_editor(app_instance)
+    end_entry = _editor_entries(win)[2]
+    end_entry.delete(0, END)
+    end_entry.insert(0, "1h30")
+    _invoke_editor_button(win, "Speichern")
+
+    assert _user_events(app_instance, name)[-1] == ("stop", "2026-06-23 10:30:00")
+
+
+def test_delete_session_offers_undo(app_instance, monkeypatch):
+    """Löschen ohne Rückfrage; Strg+Z stellt die Session wieder her."""
+    _patch_messageboxes(monkeypatch)
+    name = "del_undo"
+    _log_closed_session(app_instance, name)
+    _view_day(app_instance, name, "23-06-2026")
+    before = _user_events(app_instance, name)
+
+    app_instance._delete_session_with_undo(app_instance._day_sessions[0])
+    assert _user_events(app_instance, name) == []
+    app_instance._undo_last()
+    assert _user_events(app_instance, name) == before
+
+
+def test_project_switch_while_running_stops_old_starts_new(app_instance, monkeypatch):
+    """Projektwahl bei laufender Session schaltet um (nach > 2 min: neuer Eintrag)."""
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    app.name_entry.set("sw_user")
+    app._set_project("Alt")
+    app.start_session()
+    # Start künstlich 10 min zurückdatieren → kein Schnell-Umhängen.
+    from db_helper import get_latest_open_start, update_event
+
+    eid, ts = get_latest_open_start(app.db_conn, "sw_user", "Alt")
+    update_event(app.db_conn, eid, "Alt", (ts - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"))
+    assert str(app.project_entry.cget("state")) == "readonly"
+    app.project_entry.set("Neu")
+    app._on_project_selected()
+    assert app.session_active.get(("sw_user", "Neu")) is True
+    assert not app.session_active.get(("sw_user", "Alt"))
+    kinds = [(p, t) for t, p in _user_events_with_project(app, "sw_user")]
+    assert kinds == [("Alt", "start"), ("Alt", "stop"), ("Neu", "start")]
+    app.stop_session()
+
+
+def test_project_switch_right_after_start_reassigns(app_instance, monkeypatch):
+    """Wechsel binnen 2 min: laufende Session wird umgehängt, kein Mini-Eintrag."""
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    app.name_entry.set("qs_user")
+    app._set_project("Falsch")
+    app.start_session()
+    app.project_entry.set("Richtig")
+    app._on_project_selected()
+    assert app.session_active.get(("qs_user", "Richtig")) is True
+    assert [(p, t) for t, p in _user_events_with_project(app, "qs_user")] == [("Richtig", "start")]
+    app.stop_session()
+
+
+def _user_events_with_project(app, name):
+    rows = app.db_conn.execute(
+        "SELECT e.event_type, e.project FROM events e JOIN users u ON u.id = e.user_id "
+        "WHERE u.name = ? ORDER BY e.timestamp, e.id",
+        (name,),
+    ).fetchall()
+    return [(t, p) for t, p in rows]
+
+
+def test_live_segment_clamped_to_midnight(app_instance):
+    import time as _time
+
+    app_instance.timer_start_time = _time.time() - 3 * 86400
+    midnight = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp()
+    assert app_instance._live_segment_start_today() == midnight
+
+
+def test_switch_after_typed_project_stops_the_running_one(app_instance, monkeypatch):
+    """Regression: Projekt getippt (nicht gewählt) → Umschalten stoppt DAS laufende Projekt."""
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    app.name_entry.set("typed_user")
+    app._set_project("A")
+    app.project_entry.set("B")  # getippt: _last_valid_project bleibt "A"
+    app.start_session()
+    from db_helper import get_latest_open_start, update_event
+
+    eid, ts = get_latest_open_start(app.db_conn, "typed_user", "B")
+    update_event(app.db_conn, eid, "B", (ts - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"))
+    app.project_entry.set("C")
+    app._on_project_selected()
+    running = sorted(p for (n, p), on in app.session_active.items() if on and n == "typed_user")
+    assert running == ["C"]
+    app.stop_session()
+
+
+def test_rename_blocked_during_break(app_instance, monkeypatch):
+    """Während einer (manuellen) Pause hängt die Wiederaufnahme am Projektnamen."""
+    import app as app_module
+
+    _patch_messageboxes(monkeypatch)
+    infos = []
+    monkeypatch.setattr(app_module.messagebox, "showinfo", lambda *a, **k: infos.append(a))
+    app = app_instance
+    app._break_active = True
+    try:
+        app._rename_project_dialog("1")
+        assert app._undo_rename("1", "x") is False
+    finally:
+        app._break_active = False
+    assert infos and "Pause" in infos[0][1]
+    assert not [w for w in app.master.winfo_children() if w.winfo_class() == "Toplevel" and w.winfo_viewable()]
+
+
+def test_editor_end_field_two_digit_h_is_clock(app_instance, monkeypatch):
+    """„12h30" im Ende-Feld ist 12:30 Uhr, keine Dauer von 12,5 h."""
+    _patch_messageboxes(monkeypatch)
+    name = "ed_hclock"
+    _log_closed_session(app_instance, name)
+    _view_day(app_instance, name, "23-06-2026")
+    app_instance._edit_event(session=app_instance._day_sessions[0])
+    win = _find_editor(app_instance)
+    end_entry = _editor_entries(win)[2]
+    end_entry.delete(0, END)
+    end_entry.insert(0, "12h30")
+    _invoke_editor_button(win, "Speichern")
+    assert _user_events(app_instance, name)[-1] == ("stop", "2026-06-23 12:30:00")
+
+
+def test_undo_invalid_after_database_switch(app_instance, monkeypatch, tmp_path):
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    called = []
+    app._flash_status("Testaktion", undo=lambda: called.append(1))
+    other = tmp_path / "other.db"
+    other.touch()
+    assert app._open_database(str(other))
+    app._undo_last()
+    assert called == []
+
+
+def test_untouched_long_note_is_not_truncated_on_refresh(app_instance):
+    app = app_instance
+    from db_helper import get_daily_meta, set_daily_note
+
+    name, project = app._get_name_silent(), app._get_project_silent()
+    date_iso = app._selected_date_iso()
+    long_note = "\n".join(f"Zeile {i}" for i in range(8))  # > 6 Zeilen (z. B. aus Zusammenführung)
+    set_daily_note(app.db_conn, name, project, date_iso, long_note)
+    app._load_note()
+    app._force_date_refresh()
+    assert get_daily_meta(app.db_conn, name, project, date_iso)["note"] == long_note

@@ -52,16 +52,23 @@ from db_helper import (
     clear_heartbeat,
     close_stale_breaks,
     close_stale_sessions,
+    compute_last_n_days_hours_by_project,
     create_break_events_table,
     create_connection,
     create_events_table,
     create_main_table,
     delete_session,
     fetch_day_events,
+    fetch_events_by_ids,
+    find_overlapping_sessions,
     get_all_projects,
     get_all_users,
     get_daily_meta,
+    get_daily_meta_for_range,
+    get_last_stop_on_day,
+    get_latest_open_start,
     get_open_break,
+    get_recent_notes,
     log_break_start,
     log_break_stop,
     log_start,
@@ -70,6 +77,9 @@ from db_helper import (
     migrate_projects_to_table,
     migrate_repair_dates,
     read_heartbeat,
+    rename_project,
+    restore_events,
+    set_archived,
     set_daily_note,
     set_daily_transferred,
     update_event,
@@ -78,6 +88,7 @@ from db_helper import (
 )
 from idle_monitor import get_idle_seconds
 from settings_dialog import SettingsDialog
+from transfer_view import AiTextDialog, TransferDialog, transfer_rows
 from ui_widgets import (  # noqa: F401  (Re-Export für bestehende Importe)
     WEEK_PROJECT_COLORS,
     _ToolTip,
@@ -95,8 +106,14 @@ from utils import (
     clamp_note,
     fmt_hours_hm,
     load_config,
+    note_word_count,
+    parse_clock,
+    parse_duration_minutes,
+    parse_time_range,
+    parse_ui_date,
     prewarm_holiday_cache,
     save_config,
+    target_hours_for,
 )
 from week_view import WeekView
 
@@ -147,6 +164,31 @@ def _dashboard_http_ok(port: int, timeout: float = 0.5) -> bool:
         return False
 
 
+def _suspend_excluding_monotonic() -> float:
+    """Monotone Uhr in Sekunden, die während Standby/Hibernate STEHT.
+
+    Linux/macOS: ``time.monotonic()`` (CLOCK_MONOTONIC) erfüllt das bereits.
+    Windows: ``time.monotonic()`` basiert auf GetTickCount64 und zählt die
+    Schlafzeit mit; QueryUnbiasedInterruptTime (100-ns-Einheiten) nicht.
+    Fallback bei ctypes-Fehlern: ``time.monotonic()``.
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            val = ctypes.c_ulonglong(0)
+            if ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(val)):
+                return val.value / 10_000_000
+        except Exception:  # noqa: BLE001 — nie den Timer-Tick reißen
+            pass
+    return time.monotonic()
+
+
+# Wortlimit einer Notiz (muss zu clamp_note passen).
+NOTE_MAX_WORDS = 44
+_WEEKDAYS_DE = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+
 class App:
     def __init__(self, master, stats_port=None, start_stats_dashboard=None):
         self.master = master
@@ -165,6 +207,17 @@ class App:
         )
         self._mini_mode = False
         self._closing = False
+        # Letzte rückgängig machbare Aktion: (Beschreibung, Callable) oder None.
+        # Undo statt Rückfrage (NN/g, Microsoft UX): Löschen passiert sofort,
+        # die Statusleiste bietet „Rückgängig" an (Strg+Z).
+        self._undo_action: tuple[str, object, object] | None = None
+        # Erinnerungen (kein Timer / offene Übertragungen) — siehe _maybe_remind.
+        self._reminder_checked_ts = 0.0
+        self._timer_seen_running_ts = time.time()
+        self._last_no_timer_reminder = 0.0
+        self._transfer_reminded_on = None
+        self._transfer_dialog = None
+        self._status_info_after_id = None
         self._drag_data = {"x": 0, "y": 0}
         self._combobox_dirty = True
         self._cached_users = []
@@ -194,7 +247,7 @@ class App:
         # Referenzwerte des letzten Timer-Ticks für die Standby-Erkennung
         # (siehe _check_suspend_gap).
         self._last_tick_wall = time.time()
-        self._last_tick_monotonic = time.monotonic()
+        self._last_tick_monotonic = _suspend_excluding_monotonic()
         # Kalendertag des letzten Timer-Ticks — erkennt den Tageswechsel um
         # Mitternacht (siehe _check_day_rollover).
         self._timer_last_date = datetime.today().date()
@@ -397,7 +450,7 @@ class App:
         self._last_date_view_input_cache = self.date_entry.get().strip()
         self.date_entry.bind("<Return>", self._on_date_changed)
         self.date_entry.bind("<FocusOut>", self._on_date_changed)
-        _ToolTip(self.date_entry, "Format: TT-MM-JJJJ")
+        _ToolTip(self.date_entry, "Datum: 26.05.2026, 26-05-2026 oder kurz 26.5. · Strg+←/→: Tag zurück/vor")
         self.date_next_button = Button(
             date_frame, text=">", width=2, command=lambda: self._step_date(1), **button_config
         )
@@ -408,93 +461,101 @@ class App:
         self.heute_button = Button(self.entry_frame, text="Heute", command=self.set_today_date, **button_config)
         self.heute_button.grid(row=0, column=4, pady=5, padx=3, sticky="ew")
 
-        # "+"-Button: öffnet einen Dialog zum Anlegen eines manuellen Eintrags
-        # für ein Vergangenheitsdatum. Initial versteckt, erscheint nur, wenn das
-        # Datum-Feld nicht "heute" ist (_update_add_event_button_visibility).
-        # Bewusst zwischen "Heute" (Spalte 4) und dem Projekt-Feld platziert, damit
-        # der kleine Button nicht am rechten Rahmen des entry_frame anliegt und ihn
-        # überlappt — das stretchende Projekt-Feld bildet sauber den rechten Abschluss.
-        self.add_event_button = Button(self.entry_frame, text="+", command=self.add_manual_event, **button_config)
-        _ToolTip(self.add_event_button, "Eintrag für dieses Datum anlegen (Dialog mit Start-/Stop-Zeit)")
-        self.add_event_button.grid(row=0, column=5, pady=5, padx=3, sticky="w")
-        self.add_event_button.grid_remove()
-
-        # Project label and combobox
+        # Projekt-Zeile: eigene, volle Breite — das Projekt ist der wichtigste
+        # Kontext (Timer, Notiz, Übertragen-Status hängen daran); in der
+        # früheren Kopfzeile wurde es als schmalste Spalte abgeschnitten.
         self.project_label = Label(self.entry_frame, text="Projekt:", **label_config)
-        self.project_label.grid(row=0, column=6, pady=5, padx=3, sticky="w")
+        self.project_label.grid(row=1, column=0, pady=(0, 5), padx=3, sticky="w")
         self.project_entry = Combobox(self.entry_frame, font=("MS Sans Serif", 10), width=14)
-        self.project_entry.grid(row=0, column=7, pady=5, padx=3, sticky="ew")
+        self.project_entry.grid(row=1, column=1, columnspan=3, pady=(0, 5), padx=3, sticky="ew")
         self.project_entry.set("1")
         self._last_valid_project = "1"
         self.project_entry.bind("<<ComboboxSelected>>", self._on_project_selected)
+        # Rechtsklick = Projekt-Aktionen (Umbenennen/Zusammenführen, Ausblenden,
+        # Neu) — Explorer-Konvention, statt tief in den Einstellungen.
+        self.project_entry.bind("<Button-3>", self._show_project_menu)
+        _ToolTip(
+            self.project_entry,
+            "Projekt wählen · läuft eine Session, wird direkt umgeschaltet · Rechtsklick: umbenennen, ausblenden",
+        )
 
-        # Configure entry frame columns — ensure combobox/entry columns are flexible.
-        # Stretch geht an Name (1), Datum (3) und Projekt (7); Projekt bildet den
-        # rechten Abschluss.
-        # Spalte 5 enthält ausschließlich den optionalen "+"-Button. Ohne
-        # reservierte Mindestbreite kollabiert grid_remove() die Spalte auf 0
-        # und beim Wiedereinblenden (grid()) reflowen die stretchenden Spalten
-        # (1/3/7) — die ganze Zeile verschöbe sich bei jedem Wechsel
-        # heute<->Vergangenheit. Daher feste Breite = Button-Bedarf + padx
-        # (3px je Seite) reservieren, damit die Zelle leer wie befüllt gleich
-        # breit bleibt.
-        self.entry_frame.update_idletasks()
-        plus_w = self.add_event_button.winfo_reqwidth()
-        plus_footprint = (plus_w if plus_w > 1 else 27) + 6
-        for col in range(8):
+        # "+ Eintrag": legt eine Session für das gewählte Datum nachträglich an
+        # (vergessener Start/Stop). Für Zukunftsdaten ausgeblendet. Steht in
+        # derselben Spalte wie "Heute" — die Spalte ist damit nie leer und
+        # kollabiert beim Aus-/Einblenden nicht (kein Reflow der Zeile).
+        self.add_event_button = Button(
+            self.entry_frame, text="+ Eintrag", command=self.add_manual_event, **button_config
+        )
+        _ToolTip(self.add_event_button, "Zeit für dieses Datum nachtragen (Strg+Umschalt+N)")
+        self.add_event_button.grid(row=1, column=4, pady=(0, 5), padx=3, sticky="ew")
+        self.add_event_button.grid_remove()
+
+        # Spalten: Benutzer (1) und Datum (3) stretchen; Spalte 4 trägt
+        # Heute / + Eintrag / übertragen untereinander.
+        for col in range(5):
             if col == 3:
                 self.entry_frame.grid_columnconfigure(col, weight=1, minsize=80)
-            elif col in (1, 7):
+            elif col == 1:
                 self.entry_frame.grid_columnconfigure(col, weight=2, minsize=100)
-            elif col == 5:
-                self.entry_frame.grid_columnconfigure(col, weight=0, minsize=plus_footprint)
             else:
                 self.entry_frame.grid_columnconfigure(col, weight=0)
 
-        # Notiz-Zeile: eine kurze Notiz je Projekt/Tag (max. ~44 Wörter). Wird
+        # Notiz-Zeile: eine kurze Notiz je Projekt/Tag (max. 44 Wörter). Wird
         # automatisch zum gewählten Datum + Projekt geladen/gespeichert und in
         # der Wochenansicht beim Hovern angezeigt.
         self.note_label = Label(self.entry_frame, text="Notiz:", **label_config)
-        self.note_label.grid(row=1, column=0, pady=(0, 4), padx=3, sticky="nw")
-        # Mehrzeilig dargestelltes Notizfeld: lange Notizen (bis ~44 Wörter) sind
-        # so lesbar umgebrochen; Höhe per Einstellung "note_field_lines" (1–6).
-        # Enter speichert; Shift+Enter fügt einen echten Zeilenumbruch ein
-        # (clamp_note erhält Umbrüche, max. 6 Zeilen).
-        note_lines = int(self.config.get("note_field_lines", 2))
+        self.note_label.grid(row=2, column=0, pady=(0, 4), padx=3, sticky="nw")
+        # Mitwachsendes Notizfeld: 1 Zeile, wächst mit dem Inhalt bis zur
+        # Einstellung "note_field_max_lines" (danach scrollt es). Enter
+        # speichert; Shift+Enter fügt einen echten Zeilenumbruch ein
+        # (clamp_note erhält Umbrüche, max. 6 Zeilen); Esc verwirft.
         self.note_entry = Text(
-            self.entry_frame, height=note_lines, wrap="word", relief="sunken", borderwidth=2, **entry_config
+            self.entry_frame, height=1, wrap="word", relief="sunken", borderwidth=2, undo=True, **entry_config
         )
-        self.note_entry.grid(row=1, column=1, columnspan=6, pady=(0, 4), padx=3, sticky="ew")
+        self.note_entry.grid(row=2, column=1, columnspan=3, pady=(0, 4), padx=3, sticky="ew")
         self.note_entry.bind("<Return>", self._on_note_return)
         # Spezifischeres Binding gewinnt in Tk automatisch vor <Return>.
         self.note_entry.bind("<Shift-Return>", self._on_note_shift_return)
         self.note_entry.bind("<FocusOut>", self._on_note_changed)
+        self.note_entry.bind("<Escape>", self._on_note_escape)
+        self.note_entry.bind("<Button-3>", self._show_note_menu)
+        # Breitenänderung (Fenster ziehen) ändert den Umbruch → Höhe neu messen.
+        self.note_entry.bind("<Configure>", lambda _e: self._autosize_note_entry(), add="+")
         # Explizite Wort-Navigation (Strg+Pfeil/BackSpace/Delete/A) im Notizfeld.
         bind_word_navigation(self.note_entry)
         _ToolTip(
             self.note_entry,
-            "Notiz für dieses Datum + Projekt (max. 44 Wörter) · Shift+Enter: Zeilenumbruch · Strg+N: fokussieren",
+            "Notiz für dieses Datum + Projekt (max. 44 Wörter) · Enter: speichern · Esc: verwerfen"
+            " · Shift+Enter: Zeilenumbruch · Rechtsklick: frühere Notizen",
         )
         # Platzhalter als Overlay-Label ÜBER dem Feld — bewusst KEIN Text im
         # Widget-Inhalt (der würde mit _flush_pending_note/clamp_note kollidieren).
         self._note_placeholder = Label(
-            self.entry_frame, text="Notiz...", bg="#FFFFFF", fg="#909090", font=("MS Sans Serif", 10)
+            self.entry_frame,
+            text="Notiz... (Rechtsklick: frühere Notizen)",
+            bg="#FFFFFF",
+            fg="#909090",
+            font=("MS Sans Serif", 10),
         )
         self._note_placeholder.bind("<Button-1>", lambda _e: self.note_entry.focus_set())
-        self.note_entry.bind("<KeyRelease>", lambda _e: self._update_note_placeholder(), add="+")
+        self._note_placeholder.bind("<Button-3>", self._show_note_menu)
+        self.note_entry.bind("<KeyRelease>", lambda _e: self._on_note_typing(), add="+")
         # Mittelklick-Paste (X11 PRIMARY-Selection) ändert den Text ohne
         # KeyRelease — das Klassenbinding insertet erst NACH dem Widget-
         # Binding, daher via after_idle prüfen, sonst bliebe das Overlay stehen.
-        self.note_entry.bind(
-            "<ButtonRelease-2>", lambda _e: self.note_entry.after_idle(self._update_note_placeholder), add="+"
-        )
+        self.note_entry.bind("<ButtonRelease-2>", lambda _e: self.note_entry.after_idle(self._on_note_typing), add="+")
         self._update_note_placeholder()
+        # Rechte Spalte der Notiz-Zeile: Übertragen-Häkchen + Wortzähler
+        # (Zähler erscheint erst kurz vor dem Limit — weiches Limit statt
+        # stillem Abschneiden).
+        note_side = Frame(self.entry_frame, bg="#C0C0C0")
+        note_side.grid(row=2, column=4, pady=(0, 4), padx=3, sticky="nw")
         # Übertragen-Status: markiert, dass diese Zeit (Projekt+Tag) bereits
         # manuell ins Firmensystem eingetragen wurde. Setzt beim Anhaken das
         # heutige Datum als Übertragungsdatum.
         self._transferred_var = BooleanVar(value=False)
         self.transferred_check = Checkbutton(
-            self.entry_frame,
+            note_side,
             text="übertragen",
             variable=self._transferred_var,
             command=self._on_transferred_toggled,
@@ -504,11 +565,13 @@ class App:
             activebackground="#C0C0C0",
             font=("MS Sans Serif", 9),
         )
-        self.transferred_check.grid(row=1, column=7, pady=(0, 4), padx=3, sticky="w")
+        self.transferred_check.pack(anchor="w")
         _ToolTip(
             self.transferred_check,
             "Diese Zeit (Projekt + Tag) wurde manuell ins Firmensystem übertragen · Strg+G: togglen",
         )
+        self._note_counter_label = Label(note_side, text="", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 8))
+        self._note_counter_label.pack(anchor="w", padx=2)
         # Merker für den zuletzt geladenen Notiz-Schlüssel + Text, damit ein
         # Flush ohne Änderung nicht unnötig speichert.
         self._note_loaded_key: tuple[str, str, str] | None = None
@@ -547,7 +610,7 @@ class App:
         # Row 1: compact totals
         self.timer_total_label = Label(self.timer_frame, text="", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 9))
         self.timer_total_label.grid(row=1, column=0, columnspan=2, padx=12, pady=(0, 2), sticky="sw")
-        _ToolTip(self.timer_total_label, "Gesamte Projektzeit (alle Tage)")
+        _ToolTip(self.timer_total_label, "Gesamte Projektzeit über alle Tage (der große Timer zeigt den gewählten Tag)")
 
         self.break_total_label = Label(self.timer_frame, text="", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 9))
         self.break_total_label.grid(row=1, column=2, padx=12, pady=(0, 2), sticky="se")
@@ -579,6 +642,12 @@ class App:
         )
         self.toggle_view_button.place(relx=1.0, y=4, anchor="ne", x=-9)
         self.toggle_view_button.lift()
+        # Kachelhöhe aus dem Inhalt ableiten statt fix 140 px: die feste Höhe
+        # ließ unter dem Σ-/Pausen-Zeile einen leeren Streifen, der der
+        # Tagesliste fehlte. Font-Metriken (Windows vs. Linux) sind so mit
+        # abgedeckt; +16 px Luft für den Umschalt-Link oben rechts.
+        self.timer_frame.update_idletasks()
+        self.tile_container.configure(height=max(90, self.timer_frame.winfo_reqheight() + 16))
 
         # =====================================================
         # ROW 3: Database content listbox
@@ -682,6 +751,22 @@ class App:
         )
         self._status_error_label.pack(side="left", padx=8)
         self._status_error_after_id = None
+        # Info-Meldung + optionaler „Rückgängig"-Link (Undo statt Rückfrage).
+        # Teilt sich den Platz mit dem Fehler-Label; beide räumen sich selbst.
+        self._status_info_label = Label(
+            self._status_frame, text="", bg="#C0C0C0", fg="black", font=("MS Sans Serif", 8), anchor="w"
+        )
+        self._status_info_label.pack(side="left", padx=(8, 2))
+        self._status_undo_link = Label(
+            self._status_frame,
+            text="",
+            bg="#C0C0C0",
+            fg="#0000CC",
+            font=("MS Sans Serif", 8, "underline"),
+            cursor="hand2",
+        )
+        self._status_undo_link.pack(side="left")
+        self._status_undo_link.bind("<Button-1>", lambda _e: self._undo_last())
 
         # =====================================================
         # Grid weights
@@ -757,7 +842,15 @@ class App:
                 # Tägliches Backup NACH den Migrationen: gesichert wird der
                 # bereits migrierte Stand (ein Restore trifft das aktuelle
                 # Schema). Ein Fehlschlag warnt nur — die App startet trotzdem.
-                if backup_database_daily(self.db_conn, self._db_path) is None:
+                if (
+                    backup_database_daily(
+                        self.db_conn,
+                        self._db_path,
+                        keep=int(self.config.get("backup_keep", 7)),
+                        backup_dir=self.backup_dir(),
+                    )
+                    is None
+                ):
                     self.write("Tägliches Datenbank-Backup fehlgeschlagen — Details im Log.", error=True)
                 # Archivierten Default-Benutzer respektieren: nicht still
                 # reaktivieren, sondern auf den ersten aktiven ausweichen.
@@ -770,7 +863,7 @@ class App:
                 check_user(self.db_conn, default_user)
                 self._refresh_comboboxes(force=True)
                 self.name_entry.set(default_user)
-                default_project = self.config.get("default_project", "1")
+                default_project = self._startup_project()
                 # App-Default analog zum Default-Benutzer OHNE Rückfrage seeden:
                 # bei frischer DB liefe der erste Start-Klick sonst in die
                 # »Neu anlegen?«-Rückfrage von _resolve_typed_name — die gilt
@@ -815,6 +908,19 @@ class App:
         # in den Tk-Emacs-Bindings).
         master.bind_all("<Control-g>", lambda e: self._shortcut_guard(e, self._toggle_transferred_shortcut))
         master.bind_all("<Control-n>", lambda e: self._shortcut_guard(e, self._focus_note_entry))
+        # Strg+Umschalt+N = Zeit nachtragen (Dialog), Strg+Z = letzte Lösch-/
+        # Änderungsaktion rückgängig. Beide geguardet: in Textfeldern gehört
+        # Strg+Z dem Widget (Notizfeld hat eigenes Undo).
+        master.bind_all("<Control-N>", lambda e: self._shortcut_guard(e, self.add_manual_event))
+        master.bind_all("<Control-z>", lambda e: self._shortcut_guard(e, self._undo_last))
+        # Strg+U = Übertragen-Ansicht; Strg+1..9 = Projekt Nr. 1..9 der Liste
+        # (Toggl/Timing-Muster: Projektwechsel ohne Maus, auch während der
+        # Timer läuft — dann wie ein Wechsel per Auswahl).
+        master.bind_all("<Control-u>", lambda e: self._shortcut_guard(e, self.open_transfer_view))
+        for _n in range(1, 10):
+            master.bind_all(
+                f"<Control-Key-{_n}>", lambda e, n=_n: self._shortcut_guard(e, lambda: self._quick_select_project(n))
+            )
 
         # Session protection: ask before closing with active session
         master.protocol("WM_DELETE_WINDOW", self._on_closing)
@@ -848,6 +954,231 @@ class App:
             return None
         action()
         return "break"
+
+    # ----- Übertragen, KI, Projekt-Schnellwahl, Erinnerungen -----
+    def backup_dir(self, default_only: bool = False) -> str:
+        """Ordner der Tages-Backups (Einstellung oder ``<DB-Ordner>/backups``)."""
+        custom = "" if default_only else str(self.config.get("backup_dir") or "").strip()
+        db_path = getattr(self, "_db_path", "") or DATABASE_PATH
+        return custom or os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
+
+    def _startup_project(self) -> str:
+        """Projekt für Start/DB-Wechsel: festes Standard-Projekt, sonst das
+        zuletzt genutzte (falls noch vorhanden), sonst das erste der Liste."""
+        fixed = str(self.config.get("default_project") or "").strip()
+        if fixed:
+            return fixed
+        projects = get_all_projects(self.db_conn) if self.db_conn else []
+        last = str(self.config.get("last_project") or "").strip()
+        if last and last in projects:
+            return last
+        return projects[0] if projects else "1"
+
+    def _remember_last_project(self, project: str) -> None:
+        if project and self.config.get("last_project") != project:
+            self.config["last_project"] = project
+            self._save_config_safe(self.config)
+
+    def _quick_select_project(self, n: int) -> None:
+        """Strg+1..9: n-tes Projekt der Auswahlliste wählen (bei laufendem
+        Timer = Projektwechsel wie per Auswahl)."""
+        if self._break_active:
+            self._flash_status("Während einer Pause kein Projektwechsel.", ms=4000)
+            return
+        values = [v for v in self.project_entry["values"] if v != NEW_PROJECT_LABEL]
+        if not 1 <= n <= len(values):
+            self._flash_status(f"Kein Projekt Nr. {n} in der Liste.", ms=4000)
+            return
+        if self._mini_mode:
+            self._mini_project_combo.set(values[n - 1])
+            self._on_mini_project_selected()
+        else:
+            self.project_entry.set(values[n - 1])
+            self._on_project_selected()
+
+    def _selected_day(self):
+        d = parse_ui_date(self.date_entry.get()) or datetime.now().date()
+        return min(d, datetime.now().date())
+
+    def open_transfer_view(self, day=None) -> None:
+        """Strg+U: Übertragen-Ansicht (ein Fenster, wird wiederverwendet)."""
+        if not self.db_conn:
+            self._warn_no_database()
+            return
+        self._flush_pending_note()
+        day = day or self._selected_day()
+        dlg = self._transfer_dialog
+        if dlg is not None and dlg.win.winfo_exists():
+            dlg.day = day
+            dlg.render()
+            dlg.win.deiconify()
+            dlg.win.lift()
+            return
+        self._transfer_dialog = TransferDialog(self, day)
+
+    def _after_transfer_change(self) -> None:
+        """Nach Übertragen-/Notiz-Änderung aus Nebenfenstern alles nachziehen."""
+        self.update_db_content()
+        self._load_note()
+        if self._week_view_active:
+            self._refresh_week_view()
+
+    def _apply_ai_note(self, project: str, day, text: str, conn=None) -> None:
+        """KI-Buchungstext als Notiz speichern — mit Rückgängig (alte Stichpunkte).
+
+        ``conn``: Verbindung beim Öffnen des KI-Dialogs; wurde seitdem die
+        Datenbank gewechselt, wird nichts geschrieben."""
+        name = self._get_name_silent()
+        if not name or not self.db_conn:
+            return
+        if conn is not None and conn is not self.db_conn:
+            self.write("Datenbank wurde gewechselt — Buchungstext nicht übernommen.", error=True)
+            return
+        self._flush_pending_note()
+        iso = day.strftime(DATE_FORMAT)
+        conn = self.db_conn
+        old = get_daily_meta(conn, name, project, iso).get("note", "")
+        set_daily_note(conn, name, project, iso, clamp_note(text))
+        self._after_transfer_change()
+        if self._transfer_dialog is not None and self._transfer_dialog.win.winfo_exists():
+            self._transfer_dialog.render()
+        self._flash_status(
+            f"Buchungstext für »{project}« übernommen.",
+            undo=lambda: set_daily_note(conn, name, project, iso, old),
+        )
+
+    def open_ai_dialog(self, project: str | None = None, day=None) -> None:
+        """KI-Buchungstext für Projekt/Tag (Standard: Auswahl im Hauptfenster)."""
+        if not self.db_conn:
+            self._warn_no_database()
+            return
+        self._flush_pending_note()
+        project = project or self._get_project_silent()
+        name = self._get_name_silent()
+        if not project or not name:
+            self.write("Bitte Benutzer und Projekt wählen.", error=True)
+            return
+        day = day or self._selected_day()
+        note = get_daily_meta(self.db_conn, name, project, day.strftime(DATE_FORMAT)).get("note", "")
+        dur = next((r["time"] for r in transfer_rows(self, day) if r["project"] == project), "")
+        conn = self.db_conn
+        AiTextDialog(self, project, note, dur, lambda text: self._apply_ai_note(project, day, text, conn=conn))
+
+    def _sync_ai_menu(self) -> None:
+        """KI-Menüeintrag nur bei eingeschaltetem Assistenten aktiv."""
+        state = "normal" if self.config.get("ai_enabled") else "disabled"
+        with contextlib.suppress(Exception):
+            self._extras_menu.entryconfig(self._ai_menu_index, state=state)
+
+    def _notify(self, message: str, ms: int = 60000) -> None:
+        """Hinweis in Konsole + Statusleiste, ohne ein offenes Rückgängig zu verdrängen;
+        blinkt zusätzlich in der Taskleiste (Windows), falls das Fenster im Hintergrund ist."""
+        if self._undo_action is None:
+            self._flash_status(message, ms=ms)
+        else:
+            self.write(message)
+        if sys.platform.startswith("win"):
+            with contextlib.suppress(Exception):
+                import ctypes  # noqa: PLC0415
+                from ctypes import wintypes  # noqa: PLC0415
+
+                class FlashInfo(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", wintypes.UINT),
+                        ("hwnd", wintypes.HWND),
+                        ("dwFlags", wintypes.DWORD),
+                        ("uCount", wintypes.UINT),
+                        ("dwTimeout", wintypes.DWORD),
+                    ]
+
+                win = self._mini_toplevel if self._mini_mode and getattr(self, "_mini_toplevel", None) else self.master
+                user32 = ctypes.windll.user32
+                user32.GetParent.argtypes = [wintypes.HWND]
+                user32.GetParent.restype = wintypes.HWND
+                user32.FlashWindowEx.argtypes = [ctypes.POINTER(FlashInfo)]
+                hwnd = user32.GetParent(win.winfo_id())
+                # FLASHW_TRAY | FLASHW_TIMERNOFG: Taskleiste blinkt, bis das Fenster vorn ist.
+                info = FlashInfo(ctypes.sizeof(FlashInfo), hwnd, 0x2 | 0xC, 0, 0)
+                user32.FlashWindowEx(ctypes.byref(info))
+
+    def _maybe_remind(self) -> None:
+        """Höchstens einmal pro Minute: sanfte Erinnerungen prüfen."""
+        now = time.time()
+        if self.timer_running or self._break_active:
+            self._timer_seen_running_ts = now
+        if now - self._reminder_checked_ts < 60:
+            return
+        self._reminder_checked_ts = now
+        try:
+            self._remind_no_timer()
+            self._remind_transfer()
+        except Exception:  # noqa: BLE001 — Erinnerungen dürfen den Tick nie reißen
+            logger.exception("Erinnerungs-Prüfung fehlgeschlagen")
+
+    def _remind_no_timer(self) -> None:
+        """»Arbeitszeit, aber kein Timer läuft« — nur wenn der Nutzer am PC aktiv
+        ist, im Zeitfenster eines Soll-Arbeitstags, seit ≥ 10 min ohne Timer und
+        höchstens alle 30 min."""
+        cfg = self.config
+        if not cfg.get("remind_no_timer") or self.timer_running or self._break_active or not self.db_conn:
+            return
+        window = parse_time_range(str(cfg.get("remind_window", "")))
+        if window is None:
+            return
+        now = datetime.now()
+        (sh, sm), (eh, em) = window
+        if not (sh * 60 + sm <= now.hour * 60 + now.minute < eh * 60 + em):
+            return
+        target = target_hours_for(now.date(), cfg)
+        if target <= 0:
+            return
+        t = time.time()
+        if t - self._timer_seen_running_ts < 10 * 60 or t - self._last_no_timer_reminder < 30 * 60:
+            return
+        idle = get_idle_seconds()
+        if idle is not None and idle > 120:
+            return  # nicht am Rechner (Meeting, Pause) — dann nicht nerven
+        name = self._get_name_silent()
+        if name:
+            today = compute_last_n_days_hours_by_project(self.db_conn, name, n=1, end_date=now.date())
+            if today and sum(today[0][1].values()) >= target:
+                return  # Soll erreicht
+        self._last_no_timer_reminder = t
+        project = self._get_project_silent()
+        hint = f" — Strg+S startet »{project}«" if project else ""
+        self._notify(f"Kein Timer läuft{hint}.")
+
+    def _remind_transfer(self) -> None:
+        """Nach Ende des Erinnerungs-Zeitfensters einmal täglich: offene
+        Übertragungen von heute (freitags: der ganzen Woche) melden."""
+        cfg = self.config
+        name = self._get_name_silent()
+        if not cfg.get("remind_transfer") or not self.db_conn or not name or self.timer_running:
+            return
+        now = datetime.now()
+        today = now.date()
+        if self._transfer_reminded_on == today:
+            return
+        window = parse_time_range(str(cfg.get("remind_window", ""))) or ((8, 0), (17, 0))
+        eh, em = window[1]
+        if now.hour * 60 + now.minute < eh * 60 + em:
+            return
+        n_days = today.weekday() + 1 if today.weekday() == 4 else 1
+        data = compute_last_n_days_hours_by_project(self.db_conn, name, n=n_days, end_date=today)
+        meta = get_daily_meta_for_range(self.db_conn, name, [iso for iso, _ in data])
+        open_items = [
+            (p, iso)
+            for iso, hrs in data
+            for p, h in hrs.items()
+            if round(h * 60) > 0 and not meta.get((p, iso), {}).get("transferred")
+        ]
+        if open_items:
+            # Erst merken, wenn wirklich erinnert wurde — sonst verbrauchte ein
+            # App-Start nach Feierabend ohne offene Einträge die Tageserinnerung.
+            self._transfer_reminded_on = today
+            scope = "diese Woche" if n_days > 1 else "heute"
+            noun = "Eintrag" if len(open_items) == 1 else "Einträge"
+            self._notify(f"{len(open_items)} {noun} {scope} noch nicht übertragen — Strg+U öffnet die Übersicht.")
 
     def _toggle_transferred_shortcut(self) -> None:
         """Strg+G: »übertragen«-Häkchen togglen — identisch zum Checkbox-Klick.
@@ -946,7 +1277,16 @@ class App:
         session_menu.add_command(label="Start", accelerator="Strg+S", command=self.start_session)
         session_menu.add_command(label="Pause", accelerator="Strg+P", command=self.pause_session)
         session_menu.add_command(label="Stop", accelerator="Strg+E", command=self.stop_session)
+        session_menu.add_separator()
+        session_menu.add_command(
+            label="Zeit nachtragen...", accelerator="Strg+Umschalt+N", command=self.add_manual_event
+        )
+        session_menu.add_command(label="Laufende Sitzung korrigieren...", command=self._adjust_running_session)
+        session_menu.add_command(label="Übertragen...", accelerator="Strg+U", command=self.open_transfer_view)
+        session_menu.add_separator()
+        session_menu.add_command(label="Rückgängig", accelerator="Strg+Z", command=self._undo_last)
         menubar.add_cascade(label="Sitzung", menu=session_menu)
+        self._session_menu = session_menu
 
         view_menu = Menu(menubar, tearoff=0)
         view_menu.add_command(label="Wochenansicht", command=self._show_week_view)
@@ -963,12 +1303,16 @@ class App:
 
         extras_menu = Menu(menubar, tearoff=0)
         extras_menu.add_command(label="Auswertung (Dashboard)", command=self.open_stats_dashboard)
+        extras_menu.add_command(label="Projekt umbenennen...", command=lambda: self._rename_project_dialog())
+        extras_menu.add_command(label="Buchungstext formulieren (KI)...", command=lambda: self.open_ai_dialog())
+        self._ai_menu_index = 2
         extras_menu.add_command(label="Einstellungen…", command=self.open_settings)
         menubar.add_cascade(label="Extras", menu=extras_menu)
         # Referenz für open_stats_dashboard: Eintrag während des Lazy-Starts
         # deaktivieren (Index 0 = "Auswertung (Dashboard)").
         self._extras_menu = extras_menu
         self._stats_menu_index = 0
+        self._sync_ai_menu()
 
         help_menu = Menu(menubar, tearoff=0)
         help_menu.add_command(label="Über WoTITI", command=self._open_about)
@@ -1165,6 +1509,7 @@ class App:
 
         self._mini_project_combo = Combobox(self._mini_frame, font=("MS Sans Serif", 9), width=7)
         self._mini_project_combo.grid(row=1, column=2, columnspan=2, padx=4, pady=2, sticky="ew")
+        self._mini_project_combo.bind("<<ComboboxSelected>>", self._on_mini_project_selected)
 
         self._mini_frame.grid_columnconfigure(0, weight=1)
         self._mini_frame.grid_columnconfigure(1, weight=0)
@@ -1204,7 +1549,7 @@ class App:
             self._mini_start_btn.config(state="disabled", bg="#A9A9A9", text="\u25b6")
             self._mini_pause_btn.config(state="normal", bg="#D4D0C8", text="\u25ae\u25ae")
             self._mini_stop_btn.config(state="normal", bg="#D4D0C8")
-            self._mini_project_combo.config(state="disabled")
+            self._mini_project_combo.config(state="readonly")
         else:
             self._mini_start_btn.config(state="normal", bg="#D4D0C8", text="\u25b6")
             self._mini_pause_btn.config(state="disabled", bg="#A9A9A9", text="\u25ae\u25ae")
@@ -1252,8 +1597,17 @@ class App:
             self.config["mini_window_position"] = self._mini_last_position
             save_config(self.config)
 
-        # Sync project selection back from mini to main
-        self._set_project(self._mini_project_combo.get().strip())
+        # Sync project selection back from mini to main — und Notiz/✓/Timer
+        # für das ggf. gewechselte Projekt nachladen (sonst zeigte das
+        # Notizfeld weiter das alte Projekt).
+        mini_project = self._mini_project_combo.get().strip()
+        if mini_project and mini_project != self._last_valid_project:
+            self._flush_pending_note()
+            self._set_project(mini_project)
+            self._load_note()
+            self._refresh_duration_display()
+        else:
+            self._set_project(mini_project)
 
         # Hide mini first, then restore main — avoids WM focus confusion.
         self._mini_toplevel.withdraw()
@@ -1304,19 +1658,118 @@ class App:
 
         Wird der Sentinel-Eintrag gewählt, öffnet sich der "Neues Projekt"-Dialog;
         die vorherige Auswahl wird vorab gemerkt und bei Abbruch wiederhergestellt.
+        Läuft gerade eine Session, wird nahtlos umgeschaltet (alte stoppen, neue
+        starten) — wie bei Toggl: ein Klick statt Stop → Auswahl → Start.
         """
         if self.project_entry.get() == NEW_PROJECT_LABEL:
             self.project_entry.set(self._last_valid_project)
             self._add_project_dialog()
+            return
+        new_project = self.project_entry.get().strip()
+        running = self._running_project() if self.timer_running and not self._break_active else None
+        if running and new_project != running:
+            self._switch_running_project(running, new_project)
+            return
+        self._last_valid_project = new_project
+        # Getippte Notiz unter dem ALTEN Schlüssel sichern (Flush nutzt
+        # _note_loaded_key), dann für das neue Projekt laden.
+        self._flush_pending_note()
+        self._load_note()
+        # Timer-Kachel sofort auf das neue Projekt ziehen — sonst zeigte sie
+        # im Leerlauf weiter Dauer/Σ/Untertitel des vorherigen Projekts.
+        self._refresh_duration_display()
+        # In der Einzelprojekt-Wochenansicht das gewählte Projekt sofort zeigen.
+        if self._week_view_active and not self._week_all_projects:
+            self._refresh_week_view()
+
+    def _running_project(self) -> str | None:
+        """Projekt der laufenden Session des aktuellen Benutzers (aus session_active).
+
+        Maßgeblich für Umschalten/Stoppen — NICHT ``_last_valid_project``: ein im
+        Leerlauf frei getippter Projektname aktualisiert jenen Merker nicht.
+        """
+        name = self._get_name_silent()
+        for (n, p), active in self.session_active.items():
+            if active and n == name:
+                return p
+        return None
+
+    def _live_segment_start_today(self) -> float:
+        """Beginn des Live-Anteils für die Tagesanzeige (Epoch-Sekunden).
+
+        Läuft eine Session über Mitternacht, zählt für den heutigen Tag nur
+        der Teil ab 00:00 — sonst zeigte die Kachel nach dem Tageswechsel
+        Vortags-Zeit mit, die nach dem Stopp schlagartig wieder verschwände.
+        """
+        start = self.timer_start_time or time.time()
+        midnight = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp()
+        return max(start, midnight)
+
+    QUICK_SWITCH_SECONDS = 120
+
+    def _switch_running_project(self, old_project: str, new_project: str) -> None:
+        """Laufende Session nahtlos auf ein anderes Projekt umschalten.
+
+        Stoppt die Session des alten Projekts JETZT und startet sofort eine
+        neue für ``new_project``. Die Combobox zeigt beim Stoppen kurz wieder
+        das alte Projekt, weil ``stop_session``/``start_session`` das aktive
+        (Name, Projekt)-Paar aus der Combobox lesen.
+        """
+        name = self._get_name_silent()
+        # Gerade erst gestartet (< 2 min)? Dann war es vermutlich das falsche
+        # Projekt: die laufende Session umhängen statt einen Mini-Eintrag
+        # von wenigen Sekunden zu hinterlassen.
+        open_start = get_latest_open_start(self.db_conn, name, old_project) if name else None
+        if (
+            open_start is not None
+            and (datetime.now() - open_start[1]).total_seconds() < self.QUICK_SWITCH_SECONDS
+            and not self.session_active.get((name, new_project), False)
+        ):
+            start_id, start_ts = open_start
+            if update_event(self.db_conn, start_id, new_project, start_ts.strftime(TIMESTAMP_FORMAT)):
+                self.session_active[(name, old_project)] = False
+                self.session_active[(name, new_project)] = True
+                self._set_project(new_project)
+                self._sync_mini_project_combo()
+                self._mark_dirty()
+                self._combobox_dirty = True
+                self._refresh_comboboxes()
+                self._force_date_refresh()
+                self.write(f"Laufende Session auf »{new_project}« umgehängt (eben erst gestartet).")
+                return
+        self._set_project(old_project)
+        self.stop_session()
+        if self.session_active.get((name, old_project), False):
+            return  # Stop fehlgeschlagen — nicht doppelt laufen lassen.
+        self._set_project(new_project)
+        self._sync_mini_project_combo()
+        self.start_session()
+        if self.timer_running:
+            self.write(f"Projekt gewechselt: {old_project} → {new_project}.")
+
+    def _sync_mini_project_combo(self) -> None:
+        combo = getattr(self, "_mini_project_combo", None)
+        if combo is not None:
+            with contextlib.suppress(Exception):
+                combo.set(self.project_entry.get().strip())
+
+    def _on_mini_project_selected(self, _event=None) -> None:
+        """Projektwahl im Mini-Modus: bei laufender Session direkt umschalten."""
+        new_project = self._mini_project_combo.get().strip()
+        if not new_project:
+            return
+        running = self._running_project() if self.timer_running and not self._break_active else None
+        if running and new_project != running:
+            # stop/start lesen im Mini-Modus die Mini-Combobox — für den Stop
+            # kurz auf das alte Projekt zurücksetzen; _switch_running_project
+            # zieht beide Comboboxen danach auf das neue Projekt.
+            self._mini_project_combo.set(running)
+            self._switch_running_project(running, new_project)
         else:
-            self._last_valid_project = self.project_entry.get()
-            # Getippte Notiz unter dem ALTEN Schlüssel sichern (Flush nutzt
-            # _note_loaded_key), dann für das neue Projekt laden.
+            self._set_project(new_project)
             self._flush_pending_note()
             self._load_note()
-            # In der Einzelprojekt-Wochenansicht das gewählte Projekt sofort zeigen.
-            if self._week_view_active and not self._week_all_projects:
-                self._refresh_week_view()
+            self._refresh_duration_display()
 
     def _on_name_selected(self, _event=None):
         """Reagiert auf einen Benutzerwechsel in der Name-Combobox.
@@ -1355,7 +1808,7 @@ class App:
             if not project:
                 messagebox.showwarning("Fehler", "Projektname darf nicht leer sein.", parent=win)
                 return
-            if project == NEW_PROJECT_LABEL or not re.match(r"^[A-Za-z0-9_\-\s]+$", project):
+            if project == NEW_PROJECT_LABEL or not re.match(r"^[\w\-\s]+$", project):
                 messagebox.showwarning(
                     "Ungültiger Name",
                     "Name darf nur Buchstaben, Zahlen, Leerzeichen, - und _ enthalten.",
@@ -1368,9 +1821,11 @@ class App:
             self.write(f"Projekt angelegt: {project}")
             self._combobox_dirty = True
             self._refresh_comboboxes(force=True)
-            self.project_entry.set(project)
-            self._last_valid_project = project
             win.destroy()
+            # Wie eine normale Auswahl behandeln: Notiz/Timer nachladen bzw.
+            # eine laufende Session direkt auf das neue Projekt umschalten.
+            self.project_entry.set(project)
+            self._on_project_selected()
 
         btn_frame = Frame(win, bg="#C0C0C0")
         btn_frame.pack(pady=12)
@@ -1382,6 +1837,186 @@ class App:
         win.bind("<Return>", lambda e: self._on_dialog_return(e, _create))
         # NACH dem Inhaltsaufbau: Größe an Inhalt anpassen + zentrieren.
         self._fit_and_center(win, min_w=360)
+
+    # ----- Projekt-Aktionen (Rechtsklick auf das Projektfeld) -----
+    def _show_project_menu(self, event=None) -> str:
+        """Kontextmenü am Projektfeld: Neu / Umbenennen / Ausblenden."""
+        project = self._get_project_silent()
+        menu = Menu(self.master, tearoff=0)
+        # Tk räumt Menüs nicht selbst ab (Muster aus day_list.py).
+        menu.bind("<Unmap>", lambda _e: menu.after_idle(menu.destroy))
+        # Während einer Pause hängt deren Wiederaufnahme am Projektnamen —
+        # dann keine Projekt-Aktionen (das Feld selbst ist dann auch gesperrt).
+        locked = self._break_active
+        menu.add_command(
+            label="Neues Projekt...", state="disabled" if locked else "normal", command=self._add_project_dialog
+        )
+        state = "normal" if project and not locked else "disabled"
+        menu.add_command(
+            label=f"»{project or ''}« umbenennen...",
+            state=state,
+            command=lambda: self._rename_project_dialog(project),
+        )
+        menu.add_command(
+            label=f"»{project or ''}« ausblenden",
+            state=state,
+            command=lambda: self._hide_project(project),
+        )
+        x = event.x_root if event is not None else self.project_entry.winfo_rootx()
+        y = event.y_root if event is not None else self.project_entry.winfo_rooty() + self.project_entry.winfo_height()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def _project_is_running(self, project: str) -> bool:
+        """True, wenn ``project`` eine laufende Session hat ODER irgendeine
+        Pause offen ist — eine manuelle Pause setzt session_active auf False,
+        hängt aber über ``_last_break_project`` weiter am Projektnamen."""
+        if self._break_active:
+            return True
+        return any(active and p == project for (_n, p), active in self.session_active.items())
+
+    def _hide_project(self, project: str | None) -> None:
+        """Projekt aus den Auswahllisten ausblenden (Daten bleiben) — mit Undo."""
+        if not project or not self.db_conn:
+            return
+        if self._project_is_running(project):
+            self.write("Projekt hat eine laufende Session oder Pause — zuerst stoppen.", error=True)
+            return
+        if not set_archived(self.db_conn, "project", project, True):
+            self.write("Projekt konnte nicht ausgeblendet werden.", error=True)
+            return
+        self._combobox_dirty = True
+        self._refresh_comboboxes(force=True)
+        remaining = [p for p in self._cached_projects if p != project]
+        self.project_entry.set(remaining[0] if remaining else "1")
+        self._on_project_selected()
+        self._flash_status(
+            f"Projekt »{project}« ausgeblendet (Einstellungen → Verwaltung blendet es wieder ein).",
+            undo=lambda: set_archived(self.db_conn, "project", project, False),
+        )
+
+    def _rename_project_dialog(self, old: str | None = None) -> None:
+        """Projekt umbenennen — existiert der neue Name, werden beide zusammengeführt.
+
+        Typischer Fall: Tippfehler-Duplikat („Kundensuport" → „Kundensupport").
+        Alle Sessions, Pausen und Tagesnotizen wandern mit; die Projektfarbe
+        der Wochenansicht ebenfalls.
+        """
+        if not self.db_conn:
+            self._warn_no_database()
+            return
+        old = old or self._get_project_silent()
+        if not old:
+            return
+        if self._project_is_running(old):
+            messagebox.showinfo(
+                "Projekt umbenennen",
+                f"»{old}« hat eine laufende Session oder Pause — bitte zuerst stoppen.",
+                parent=self.master,
+            )
+            return
+        win = Toplevel(self.master)
+        win.title("Projekt umbenennen")
+        win.configure(bg="#C0C0C0")
+        win.withdraw()
+        win.transient(self.master)
+        lbl_cfg = {"bg": "#C0C0C0", "fg": "black", "font": ("MS Sans Serif", 10)}
+        btn_cfg = {"bg": "#D4D0C8", "fg": "black", "font": ("MS Sans Serif", 10), "relief": "raised", "borderwidth": 2}
+
+        Label(win, text=f"Neuer Name für »{old}«:", **lbl_cfg).pack(pady=(14, 4), padx=12, anchor="w")
+        name_combo = Combobox(win, font=("MS Sans Serif", 10))
+        name_combo["values"] = [p for p in get_all_projects(self.db_conn, include_archived=True) if p != old]
+        name_combo.set(old)
+        name_combo.pack(fill="x", padx=12)
+        name_combo.focus_set()
+        name_combo.select_range(0, END)
+        hint = Label(
+            win,
+            text="Bestehenden Namen wählen = Projekte zusammenführen.",
+            bg="#C0C0C0",
+            fg="#404040",
+            font=("MS Sans Serif", 8),
+        )
+        hint.pack(padx=12, pady=(4, 0), anchor="w")
+
+        def _apply():
+            new = name_combo.get().strip()
+            if not new or new == old:
+                win.destroy()
+                return
+            if new == NEW_PROJECT_LABEL or not re.match(r"^[\w\-\s]+$", new):
+                messagebox.showwarning(
+                    "Ungültiger Name", "Name darf nur Buchstaben, Zahlen, Leerzeichen, - und _ enthalten.", parent=win
+                )
+                return
+            existing = get_all_projects(self.db_conn, include_archived=True)
+            if new in existing and not messagebox.askyesno(
+                "Projekte zusammenführen",
+                f"»{new}« existiert bereits.\n\nAlle Zeiten und Notizen von »{old}« zu »{new}« verschieben "
+                f"und »{old}« entfernen?\n\nDas lässt sich nicht rückgängig machen.",
+                parent=win,
+            ):
+                return
+            self._flush_pending_note()
+            ok, result = rename_project(self.db_conn, old, new)
+            if not ok:
+                messagebox.showerror("Fehler", result, parent=win)
+                return
+            colors = self.config.get("project_colors")
+            if isinstance(colors, dict) and old in colors:
+                color = colors.pop(old)
+                colors.setdefault(new, color)
+                self._save_config_safe(self.config)
+            win.destroy()
+            self._combobox_dirty = True
+            self._refresh_comboboxes(force=True)
+            if self._get_project_silent() == old or self._last_valid_project == old:
+                self._set_project(new)
+            if self.config.get("default_project") == old:
+                self.config["default_project"] = new
+                self._save_config_safe(self.config)
+            self._invalidate_duration_cache()
+            self._total_cache_key = None
+            self._force_date_refresh()
+            if result == "merged":
+                self._flash_status(f"»{old}« mit »{new}« zusammengeführt.")
+            else:
+                self._flash_status(
+                    f"Projekt »{old}« in »{new}« umbenannt.",
+                    undo=lambda: self._undo_rename(new, old),
+                )
+
+        btn_frame = Frame(win, bg="#C0C0C0")
+        btn_frame.pack(pady=12)
+        Button(btn_frame, text="Umbenennen", command=_apply, **btn_cfg).pack(side="left", padx=5)
+        Button(btn_frame, text="Abbrechen", command=win.destroy, **btn_cfg).pack(side="left", padx=5)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.bind("<Return>", lambda e: self._on_dialog_return(e, _apply))
+        self._fit_and_center(win, min_w=380)
+
+    def _undo_rename(self, current: str, original: str) -> bool:
+        if self._project_is_running(current):
+            self.write(f"»{current}« hat eine laufende Session oder Pause — zuerst stoppen.", error=True)
+            return False
+        if original in get_all_projects(self.db_conn, include_archived=True):
+            # Inzwischen neu angelegt — Rückbenennen wäre ein stilles Zusammenführen.
+            self.write(f"»{original}« existiert inzwischen wieder — Umbenennen nicht rückgängig.", error=True)
+            return False
+        ok, _ = rename_project(self.db_conn, current, original)
+        if ok:
+            colors = self.config.get("project_colors")
+            if isinstance(colors, dict) and current in colors:
+                colors[original] = colors.pop(current)
+                self._save_config_safe(self.config)
+            if self._get_project_silent() == current:
+                self._set_project(original)
+            if self.config.get("default_project") == current:
+                self.config["default_project"] = original
+                self._save_config_safe(self.config)
+        return ok
 
     # ----- Settings Window -----
     def open_settings(self):
@@ -1451,6 +2086,8 @@ class App:
         # Wenn keine Session aktiv ist, zeigt der Untertitel direkt den Status.
         if state != "running":
             self.timer_subtitle_label.config(text=self._timer_state_text, fg=fg)
+        else:
+            self.timer_subtitle_label.config(fg="#000000")
 
     def _set_button_state_idle(self):
         """Set buttons to idle state: Start enabled, Pause+Stop disabled."""
@@ -1478,8 +2115,11 @@ class App:
             self._mini_start_btn.config(state="disabled", bg="#A9A9A9", text="\u25b6")
             self._mini_pause_btn.config(state="normal", bg="#D4D0C8", text="\u25ae\u25ae")
             self._mini_stop_btn.config(state="normal", bg="#D4D0C8")
-            self._mini_project_combo.config(state="disabled")
-        self.project_entry.config(state="disabled")
+            self._mini_project_combo.config(state="readonly")
+        # readonly statt disabled: Projekt bleibt WÄHLBAR (Auswahl schaltet die
+        # laufende Session um, siehe _on_project_selected), aber nicht frei
+        # tippbar — ein getippter Name würde das aktive Paar verfälschen.
+        self.project_entry.config(state="readonly")
         # Benutzerwechsel während laufender Session sperren — Pause/Stop würden
         # sonst auf das falsche (Name, Projekt)-Paar wirken.
         self.name_entry.config(state="disabled")
@@ -1542,6 +2182,10 @@ class App:
                 # _is_viewing_today-Gate im Timer-Tick griffe jede Sekunde).
                 self._jump_view_to_today()
                 self.session_active[(name, project)] = True
+                # Merker synchron halten — ein getippter (statt gewählter)
+                # Projektname aktualisiert ihn sonst nicht.
+                self._last_valid_project = project
+                self._remember_last_project(project)
                 self.timer_running = True
                 self.timer_start_time = time.time()
                 self._session_started_ts = time.time()
@@ -2131,14 +2775,23 @@ class App:
             self._update_date_entry_visual()
             self._update_add_event_button_visibility()
             return
-        # Gültige, aber unnormalisierte Eingabe (z. B. 1-7-2026) im Feld auf
-        # DD-MM-YYYY bringen, damit Anzeige und Vergleiche zusammenpassen.
-        with contextlib.suppress(ValueError):
-            normalized = datetime.strptime(key, UI_DATE_FORMAT).strftime(UI_DATE_FORMAT)
+        # Gültige, aber unnormalisierte Eingabe (z. B. 1-7-2026, 26.05.2026,
+        # 26.5.) im Feld auf DD-MM-YYYY bringen, damit Anzeige und Vergleiche
+        # zusammenpassen.
+        parsed = parse_ui_date(key)
+        if parsed is not None:
+            normalized = parsed.strftime(UI_DATE_FORMAT)
             if normalized != key:
                 self.date_entry.delete(0, END)
                 self.date_entry.insert(0, normalized)
                 key = normalized
+            if key == self._last_date_view_input_cache:
+                self._update_date_entry_visual()
+                self._update_add_event_button_visibility()
+                return
+            # Sichtbare Wochenansicht auf die Woche des neuen Datums ziehen.
+            if self._week_view_active:
+                self.week_view.sync_to_date(parsed)
         # Wenn das gewählte Datum nicht heute ist, während eine Session läuft:
         # einmalig warnen — die laufende Session zählt weiter mit dem realen
         # Zeitstempel, die Anzeige zeigt aber den ausgewählten Tag.
@@ -2172,27 +2825,180 @@ class App:
             pass
         self.add_event_button.grid_remove()
 
-    def add_manual_event(self):
-        """Öffnet einen Dialog, um für heute oder ein Vergangenheitsdatum ein
-        Start/Stop-Paar anzulegen. Es wird **nichts** in die Datenbank geschrieben,
-        bevor der Nutzer auf "Speichern" klickt — "Abbrechen" legt keinen Eintrag an."""
-        date_text = self.date_entry.get().strip()
+    # ----- Tolerante Zeiteingabe (gemeinsam für Nachtragen + Bearbeiten) -----
+    TIME_INPUT_HINT = "z. B. 930, 9.30, 9-12:30 · Ende auch als Dauer: 1h30, 90m"
+
+    def _build_time_fields(self, win, row: int, start_str: str, end_str: str, entry_cfg: dict, lbl_cfg: dict):
+        """Start-/Ende-Felder mit Live-Vorschau.
+
+        Beide Felder verstehen Uhrzeiten tolerant (``parse_clock``); ins
+        Start-Feld darf eine ganze Spanne („9-12:30"), ins Ende-Feld eine
+        Dauer („1h30", „90m", „+1:30"). Darunter zeigt eine Vorschau sofort,
+        wie die Eingabe verstanden wird — Fehler erst beim Speichern zu
+        melden war die Hauptursache für „Ungültige Uhrzeit"-Pingpong.
+
+        Rückgabe: (start_var, end_var, start_entry, end_entry, resolve) mit
+        ``resolve(day, need_start, need_end) -> (start_dt, stop_dt, crosses)``;
+        wirft ValueError mit Nutzertext.
+        """
+        Label(win, text="Start:", **lbl_cfg).grid(row=row, column=0, padx=8, pady=4, sticky="w")
+        start_var = StringVar(value=start_str)
+        start_entry = Entry(win, textvariable=start_var, **entry_cfg, width=30)
+        start_entry.grid(row=row, column=1, padx=8, pady=4, sticky="ew")
+        Label(win, text="Ende oder Dauer:", **lbl_cfg).grid(row=row + 1, column=0, padx=8, pady=4, sticky="w")
+        end_var = StringVar(value=end_str)
+        end_entry = Entry(win, textvariable=end_var, **entry_cfg, width=30)
+        end_entry.grid(row=row + 1, column=1, padx=8, pady=4, sticky="ew")
+        preview = Label(win, text="", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 9), anchor="w")
+        preview.grid(row=row + 2, column=1, padx=8, pady=(0, 4), sticky="w")
+        _ToolTip(start_entry, self.TIME_INPUT_HINT)
+        _ToolTip(end_entry, self.TIME_INPUT_HINT)
+
+        def resolve(day, need_start: bool = True, need_end: bool = True):
+            s_raw, e_raw = start_var.get().strip(), end_var.get().strip()
+            rng = parse_time_range(s_raw)
+            if rng is not None:
+                (sh, sm), (eh, em) = rng
+                start_t, end_t, dur = (sh, sm), (eh, em), None
+            else:
+                start_t = parse_clock(s_raw) if s_raw else None
+                if s_raw and start_t is None:
+                    raise ValueError(f"Start »{s_raw}« nicht erkannt ({self.TIME_INPUT_HINT}).")
+                # „12h30" ist eine Uhrzeit (wie im Startfeld), „1h30" eine Dauer:
+                # zweistellige Stunden + Minuten ohne Einheit/Plus → Uhrzeit.
+                looks_clock = bool(re.fullmatch(r"\s*\d{2}\s*h\s*\d{2}\s*", e_raw))
+                dur = parse_duration_minutes(e_raw) if e_raw and not looks_clock else None
+                end_t = None
+                if e_raw and dur is None:
+                    end_t = parse_clock(e_raw)
+                    if end_t is None:
+                        raise ValueError(f"Ende »{e_raw}« nicht erkannt ({self.TIME_INPUT_HINT}).")
+            if start_t is None and need_start:
+                raise ValueError("Bitte eine Startzeit angeben.")
+            if end_t is None and dur is None and need_end:
+                raise ValueError("Bitte Ende oder Dauer angeben.")
+            base = datetime.combine(day, datetime.min.time())
+            start_dt = base.replace(hour=start_t[0], minute=start_t[1]) if start_t else None
+            stop_dt = None
+            crosses = False
+            if dur is not None:
+                if start_dt is None:
+                    raise ValueError("Eine Dauer braucht eine Startzeit.")
+                stop_dt = start_dt + timedelta(minutes=dur)
+                crosses = stop_dt.date() != start_dt.date()
+            elif end_t is not None:
+                stop_dt = base.replace(hour=end_t[0], minute=end_t[1])
+                if start_dt is not None and stop_dt <= start_dt:
+                    if stop_dt == start_dt:
+                        raise ValueError("Start und Ende sind gleich.")
+                    stop_dt += timedelta(days=1)
+                    crosses = True
+            return start_dt, stop_dt, crosses
+
+        def _update_preview(*_a):
+            try:
+                st, en, crosses = resolve(datetime.today().date(), need_start=False, need_end=False)
+            except ValueError as e:
+                preview.config(text=str(e).split(" (")[0], fg="#B00020")
+                return
+            if st and en:
+                mins = int((en - st).total_seconds() // 60)
+                extra = " (Ende am Folgetag)" if crosses else ""
+                preview.config(
+                    text=f"= {st:%H:%M}–{en:%H:%M} · {mins // 60}:{mins % 60:02d} h{extra}",
+                    fg="#B58900" if crosses else "#006600",
+                )
+            elif st or en:
+                preview.config(
+                    text=f"→ {'Start ' + format(st, '%H:%M') if st else 'Ende ' + format(en, '%H:%M')}", fg="#404040"
+                )
+            else:
+                preview.config(text="")
+
+        def _split_range(_e=None):
+            # „9-12:30" im Start-Feld → auf beide Felder verteilen.
+            rng = parse_time_range(start_var.get())
+            if rng is not None:
+                (sh, sm), (eh, em) = rng
+                start_var.set(f"{sh:02d}:{sm:02d}")
+                end_var.set(f"{eh:02d}:{em:02d}")
+
+        start_var.trace_add("write", _update_preview)
+        end_var.trace_add("write", _update_preview)
+        start_entry.bind("<FocusOut>", _split_range, add="+")
+        _update_preview()
+        return start_var, end_var, start_entry, end_entry, resolve
+
+    def _overlap_confirm(self, win, user: str, day, start_dt, stop_dt, ignore_ids=None) -> bool:
+        """Warnt (nicht blockierend) bei Überschneidung mit anderen Sessions des Benutzers.
+
+        Prüft über ALLE Projekte — man kann nicht gleichzeitig an zwei Stellen
+        arbeiten; doppelt gebuchte Zeit fiele sonst erst im Firmensystem auf.
+        True = speichern.
+        """
         try:
-            d = datetime.strptime(date_text, UI_DATE_FORMAT).date()
-        except ValueError:
+            lo, hi = _timestamp_window(day, day)
+            sessions = self._pair_day_sessions(fetch_day_events(self.db_conn, lo, hi, user=user))
+        except sqlite3.Error:
+            logger.exception("Überschneidungs-Prüfung fehlgeschlagen — speichere ohne Warnung")
+            return True
+        hits = find_overlapping_sessions(sessions, start_dt, stop_dt, ignore_ids or set())
+        if not hits:
+            return True
+        lines = []
+        for h in hits[:4]:
+            a = h["start_ts"].strftime("%H:%M") if h.get("start_ts") else "?"
+            b = h["stop_ts"].strftime("%H:%M") if h.get("stop_ts") else "läuft"
+            lines.append(f"  {a}–{b}  {h['project']}")
+        return messagebox.askyesno(
+            "Überschneidung",
+            "Die Zeiten überschneiden sich mit:\n\n" + "\n".join(lines) + "\n\nTrotzdem speichern?",
+            parent=win,
+        )
+
+    def _default_new_entry_times(self, day) -> tuple[str, str]:
+        """Vorbelegung für „Zeit nachtragen": anschließend an den letzten Eintrag.
+
+        Start = Ende der letzten Session dieses Tages (alle Projekte), sonst
+        09:00. Ende = heute „jetzt" (auf 5 min abgerundet), sonst Start + 1 h
+        bzw. 17:00 für einen leeren Tag.
+        """
+        name = self._get_name_silent()
+        last = get_last_stop_on_day(self.db_conn, name, day) if name else None
+        start = last or datetime.combine(day, datetime.min.time()).replace(hour=9)
+        now = datetime.now()
+        if day == now.date():
+            end = now.replace(minute=now.minute - now.minute % 5, second=0, microsecond=0)
+            if end <= start:
+                end = start + timedelta(hours=1)
+        elif last is None:
+            end = start.replace(hour=17)
+        else:
+            end = start + timedelta(hours=1)
+        if end.date() != start.date():
+            end = start.replace(hour=23, minute=59)
+        return start.strftime("%H:%M"), end.strftime("%H:%M")
+
+    def add_manual_event(self, project: str | None = None):
+        """Dialog „Zeit nachtragen": Start/Stop-Paar (+ Notiz) für das gewählte Datum.
+
+        Es wird **nichts** in die Datenbank geschrieben, bevor der Nutzer auf
+        "Speichern" klickt — "Abbrechen" legt keinen Eintrag an.
+        """
+        d = parse_ui_date(self.date_entry.get())
+        if d is None:
             self.write("Ungültiges Datum für manuellen Eintrag.", error=True)
             return
-        # Heute ist erlaubt (der "+"-Button erscheint auch für heute) — nur
-        # Zukunftsdaten blocken.
         if d > datetime.today().date():
             self.write("Manueller Eintrag nicht für Zukunftsdaten.", error=True)
             return
         if not self.db_conn:
             self.write("Keine Datenbankverbindung.", error=True)
             return
+        date_text = d.strftime(UI_DATE_FORMAT)
 
         win = Toplevel(self.master)
-        win.title("Eintrag anlegen")
+        win.title("Zeit nachtragen")
         win.configure(bg="#C0C0C0")
         # Unsichtbar aufbauen: _fit_and_center zeigt den Dialog erst fertig
         # zentriert — sonst blitzt er leer an der WM-Standardposition auf.
@@ -2208,48 +3014,70 @@ class App:
             "borderwidth": 2,
         }
 
-        # Row 0: Datum (fest auf das gewählte Vergangenheitsdatum)
-        Label(win, text="Datum (TT-MM-JJJJ):", **lbl_cfg).grid(row=0, column=0, padx=8, pady=4, sticky="w")
-        Label(win, text=date_text, bg="#C0C0C0", fg="black", font=("MS Sans Serif", 10, "bold")).grid(
-            row=0, column=1, padx=8, pady=4, sticky="w"
-        )
+        Label(win, text="Datum:", **lbl_cfg).grid(row=0, column=0, padx=8, pady=4, sticky="w")
+        Label(
+            win,
+            text=f"{date_text}  ({_WEEKDAYS_DE[d.weekday()]})",
+            bg="#C0C0C0",
+            fg="black",
+            font=("MS Sans Serif", 10, "bold"),
+        ).grid(row=0, column=1, padx=8, pady=4, sticky="w")
 
-        # Row 1: Projekt
         Label(win, text="Projekt:", **lbl_cfg).grid(row=1, column=0, padx=8, pady=4, sticky="w")
         proj_combo = Combobox(win, font=("MS Sans Serif", 10), width=28)
-        proj_combo["values"] = self.project_entry["values"]
-        proj_combo.set(self._get_project_silent() or "")
+        proj_combo["values"] = [v for v in self.project_entry["values"] if v != NEW_PROJECT_LABEL]
+        proj_combo.set(project or self._get_project_silent() or "")
         proj_combo.grid(row=1, column=1, padx=8, pady=4, sticky="ew")
 
-        # Row 2: Start-Uhrzeit
-        Label(win, text="Start (HH:MM):", **lbl_cfg).grid(row=2, column=0, padx=8, pady=4, sticky="w")
-        start_var = StringVar(value="09:00")
-        Entry(win, textvariable=start_var, **entry_cfg, width=30).grid(row=2, column=1, padx=8, pady=4, sticky="ew")
+        start_def, end_def = self._default_new_entry_times(d)
+        start_var, _end_var, start_entry, _end_entry, resolve = self._build_time_fields(
+            win, 2, start_def, end_def, entry_cfg, lbl_cfg
+        )
 
-        # Row 3: Stop-Uhrzeit
-        Label(win, text="Stop (HH:MM):", **lbl_cfg).grid(row=3, column=0, padx=8, pady=4, sticky="w")
-        stop_var = StringVar(value="17:00")
-        Entry(win, textvariable=stop_var, **entry_cfg, width=30).grid(row=3, column=1, padx=8, pady=4, sticky="ew")
+        # Notiz gleich mit erfassen — Nachtragen und Buchungstext gehören im
+        # Abgleich-Workflow zusammen. Vorbelegt mit der bestehenden Notiz
+        # dieses Projekt-Tages; bei Projektwechsel nachgeladen, solange nicht
+        # selbst getippt wurde.
+        Label(win, text="Notiz:", **lbl_cfg).grid(row=5, column=0, padx=8, pady=4, sticky="nw")
+        note_edit = Text(win, height=2, wrap="word", **entry_cfg, width=30)
+        note_edit.grid(row=5, column=1, padx=8, pady=4, sticky="ew")
+        note_state = {"loaded": ""}
+
+        def _load_dialog_note(_e=None):
+            current = note_edit.get("1.0", "end-1c")
+            if current.strip() and current != note_state["loaded"]:
+                return  # selbst getippt — nicht überschreiben
+            name = self._get_name_silent()
+            proj = proj_combo.get().strip()
+            meta = get_daily_meta(self.db_conn, name, proj, d.strftime(DATE_FORMAT)) if name and proj else {}
+            note_state["loaded"] = meta.get("note", "") if meta else ""
+            note_edit.delete("1.0", END)
+            note_edit.insert("1.0", note_state["loaded"])
+
+        proj_combo.bind("<<ComboboxSelected>>", _load_dialog_note)
+        proj_combo.bind("<FocusOut>", _load_dialog_note, add="+")
+        note_edit.bind("<Return>", lambda _e: "break")
+        _load_dialog_note()
 
         win.grid_columnconfigure(1, weight=1)
 
         btn_cfg = {"bg": "#D4D0C8", "fg": "black", "font": ("MS Sans Serif", 10), "relief": "raised", "borderwidth": 2}
         btn_frame = Frame(win, bg="#C0C0C0")
-        btn_frame.grid(row=5, column=0, columnspan=2, pady=12)
+        btn_frame.grid(row=6, column=0, columnspan=2, pady=12)
 
         def _save():
-            from db_helper import log_event
-
-            project = proj_combo.get().strip()
-            if not project or project == NEW_PROJECT_LABEL:
+            project_name = proj_combo.get().strip()
+            if not project_name or project_name == NEW_PROJECT_LABEL:
                 messagebox.showwarning("Fehler", "Projekt darf nicht leer sein.", parent=win)
                 return
             # Tippfehler-Schutz wie im Hauptfenster: log_event → check_user/
             # check_project legen unbekannte Namen sonst still und
             # case-sensitiv als Duplikat an. Case-Korrektur landet in der
             # Dialog-Combobox, die Rückfrage über dem modalen Dialog.
-            project = self._resolve_typed_name(project, kind="project", entry_setter=proj_combo.set, parent=win)
-            if project is None:
+            project_name = self._resolve_typed_name(
+                project_name, kind="project", entry_setter=proj_combo.set, parent=win
+            )
+            if project_name is None:
                 return
             name = self._get_name_silent()
             if not name:
@@ -2259,32 +3087,36 @@ class App:
             if name is None:
                 return
             try:
-                t_start = datetime.strptime(start_var.get().strip(), "%H:%M")
-                t_stop = datetime.strptime(stop_var.get().strip(), "%H:%M")
-            except ValueError:
-                messagebox.showwarning("Fehler", "Ungültige Uhrzeit.\nErwartet: HH:MM", parent=win)
+                start_ts, stop_ts, crosses = resolve(d)
+            except ValueError as e:
+                messagebox.showwarning("Zeit prüfen", str(e), parent=win)
                 return
-            start_ts = datetime.combine(d, datetime.min.time()).replace(hour=t_start.hour, minute=t_start.minute)
-            stop_ts = datetime.combine(d, datetime.min.time()).replace(hour=t_stop.hour, minute=t_stop.minute)
-            if stop_ts <= start_ts:
-                messagebox.showwarning("Fehler", "Stop muss nach Start liegen.", parent=win)
+            if crosses and not messagebox.askyesno(
+                "Ende am Folgetag", "Das Ende liegt nach Mitternacht (Folgetag). So speichern?", parent=win
+            ):
+                return
+            if stop_ts > datetime.now() + timedelta(minutes=1):
+                messagebox.showwarning("Fehler", "Das Ende liegt in der Zukunft.", parent=win)
+                return
+            if not self._overlap_confirm(win, name, d, start_ts, stop_ts):
                 return
 
             # Erst jetzt — nach "Speichern" — wird in die DB geschrieben.
-            ok_start = log_event(self.db_conn, project, name, "start", timestamp=start_ts)
-            ok_stop = log_event(self.db_conn, project, name, "stop", timestamp=stop_ts)
+            from db_helper import log_event
+
+            ok_start = log_event(self.db_conn, project_name, name, "start", timestamp=start_ts)
+            ok_stop = log_event(self.db_conn, project_name, name, "stop", timestamp=stop_ts)
             if not (ok_start and ok_stop):
                 messagebox.showerror("Fehler", "Eintrag konnte nicht angelegt werden.", parent=win)
                 return
+            new_note = clamp_note(note_edit.get("1.0", "end-1c"))
+            if new_note != clamp_note(note_state["loaded"]):
+                set_daily_note(self.db_conn, name, project_name, d.strftime(DATE_FORMAT), new_note)
 
-            self.write(
-                f"Eintrag angelegt: {date_text} {start_var.get().strip()}–{stop_var.get().strip()} (Projekt {project})."
-            )
+            self.write(f"Eintrag angelegt: {date_text} {start_ts:%H:%M}–{stop_ts:%H:%M} (Projekt {project_name}).")
             self._combobox_dirty = True
             self._refresh_comboboxes()
             self._force_date_refresh()
-            if self._week_view_active:
-                self._refresh_week_view()
             win.destroy()
 
         Button(btn_frame, text="Speichern", command=_save, **btn_cfg).pack(side="left", padx=5)
@@ -2296,6 +3128,8 @@ class App:
         win.bind("<Return>", lambda e: self._on_dialog_return(e, _save))
         # NACH dem Inhaltsaufbau: Größe an Inhalt anpassen + zentrieren.
         self._fit_and_center(win, min_w=460)
+        start_entry.focus_set()
+        start_entry.select_range(0, END)
 
     # ------------------------------------------------------------------
     # Wochen-Kachel (alternative Ansicht zur Timer-Kachel) — Logik lebt in
@@ -2320,6 +3154,10 @@ class App:
     def _show_week_view(self) -> None:
         self.toggle_view_button.configure(text="‹ Timer", command=self._show_timer_view)
         self.toggle_view_button.lift()
+        # Woche des gewählten Datums zeigen, nicht stur die aktuelle.
+        d = parse_ui_date(self.date_entry.get())
+        if d is not None:
+            self.week_view.sync_to_date(d)
         self.week_view.show()
 
     def _show_timer_view(self) -> None:
@@ -2347,7 +3185,11 @@ class App:
         # _on_date_changed (z. B. Sprung auf den jüngsten Datentag nach
         # _activate_database) — die Sichtbarkeit darf nicht veralten.
         self._update_add_event_button_visibility()
-        # Notiz für das (ggf. geänderte) Datum + Projekt nachladen.
+        # Notiz für das (ggf. geänderte) Datum + Projekt nachladen — vorher
+        # Getipptes sichern (zeitgesteuerte Refreshes, z. B. nach Pomodoro-
+        # Pausenbeginn, hätten es sonst überschrieben). Der Flush speichert
+        # unter dem GELADENEN Schlüssel, ist also immer richtig adressiert.
+        self._flush_pending_note()
         self._load_note()
         # Wochen-Kachel mitziehen, falls sie gerade sichtbar ist.
         if self._week_view_active:
@@ -2472,6 +3314,62 @@ class App:
             self._status_error_after_id = self.master.after(10000, self._clear_status_error)
         except Exception:  # noqa: BLE001 — Feedback ist Best-Effort
             pass
+
+    def _flash_status(self, message: str, undo=None, ms: int = 12000) -> None:
+        """Zeigt eine Info in der Statusleiste — optional mit „Rückgängig".
+
+        ``undo``: Callable, das die Aktion zurücknimmt; bleibt bis zur
+        nächsten rückgängig machbaren Aktion über Strg+Z erreichbar, der
+        Link in der Statusleiste verschwindet nach ``ms``. Die Meldung geht
+        zusätzlich in die Konsole (Protokoll).
+        """
+        self.write(message)
+        # Undo gilt nur für die zuletzt gemeldete Aktion, nur für dieselbe
+        # DB-Verbindung und verfällt mit dem Statusleisten-Link.
+        self._undo_action = (message, undo, self.db_conn) if undo is not None else None
+        try:
+            text = " ".join(message.split())
+            if len(text) > 70:
+                text = text[:67] + "..."
+            self._status_info_label.config(text=text)
+            self._status_undo_link.config(text="Rückgängig (Strg+Z)" if undo is not None else "")
+            if self._status_info_after_id is not None:
+                self.master.after_cancel(self._status_info_after_id)
+            self._status_info_after_id = self.master.after(ms, self._clear_status_info)
+        except Exception:  # noqa: BLE001 — Feedback ist Best-Effort
+            pass
+
+    def _clear_status_info(self) -> None:
+        self._status_info_after_id = None
+        self._undo_action = None
+        with contextlib.suppress(Exception):
+            self._status_info_label.config(text="")
+            self._status_undo_link.config(text="")
+
+    def _undo_last(self) -> None:
+        """Strg+Z / Menü / Statusleisten-Link: letzte Aktion zurücknehmen."""
+        action = self._undo_action
+        if action is None or action[2] is not self.db_conn:
+            self._undo_action = None
+            self._flash_status("Nichts rückgängig zu machen.", ms=4000)
+            return
+        self._undo_action = None
+        label, fn, _conn = action
+        # Getippte Notiz zuerst sichern — der Link nimmt keinen Fokus, ein
+        # Undo-Rename verschöbe ihren Schlüssel sonst ins Leere.
+        self._flush_pending_note()
+        try:
+            ok = fn()
+        except Exception:  # noqa: BLE001 — Undo darf die App nie reißen
+            logger.exception("Undo fehlgeschlagen: %s", label)
+            ok = False
+        if ok is False:
+            self.write("Rückgängig machen fehlgeschlagen.", error=True)
+            return
+        self._combobox_dirty = True
+        self._refresh_comboboxes()
+        self._force_date_refresh()
+        self._flash_status("Rückgängig gemacht.", ms=5000)
 
     def _clear_status_error(self):
         """Räumt die rote Fehlermeldung aus der Statusleiste."""
@@ -2598,6 +3496,14 @@ class App:
 
         Setzt ``self._db_path`` und ``self.db_conn``. Gibt True bei Erfolg zurück.
         """
+        # Undo-Aktionen beziehen sich auf die alte DB.
+        self._undo_action = None
+        # Die Übertragen-Ansicht zeigt Zeilen der alten DB — Häkchen dort
+        # würden sonst in die neue DB geschrieben.
+        if self._transfer_dialog is not None:
+            with contextlib.suppress(Exception):
+                self._transfer_dialog.win.destroy()
+            self._transfer_dialog = None
         try:
             if self.db_conn:
                 self.db_conn.close()
@@ -2682,7 +3588,7 @@ class App:
         self._combobox_dirty = True
         self._refresh_comboboxes(force=True)
         self.name_entry.set(self.config.get("default_user", "Hans"))
-        self._set_project(self.config.get("default_project", "1"))
+        self._set_project(self._startup_project())
         self._jump_to_latest_data_date(self.name_entry.get().strip())
         self._force_date_refresh()
         self.write(f"Datenbank geladen: {path}")
@@ -2921,40 +3827,31 @@ class App:
             proj_combo.config(state="disabled")
             date_entry_widget.config(state="readonly")
 
-        # Startzeit. Fehlt der Start (verwaister Stop), kann er hier nachgetragen
-        # werden — das Feld bleibt editierbar.
-        Label(win, text="Start (HH:MM):", **lbl_cfg).grid(row=2, column=0, padx=8, pady=4, sticky="w")
-        start_var = StringVar(value=start_str)
-        start_entry = Entry(win, textvariable=start_var, **entry_cfg, width=30)
-        start_entry.grid(row=2, column=1, padx=8, pady=4, sticky="ew")
+        # Start/Ende tolerant (wie „Zeit nachtragen"). Fehlt der Start
+        # (verwaister Stop) oder das Ende, kann es hier nachgetragen werden —
+        # AUSSER die Session läuft gerade wirklich (Live-Timer): dann bleiben
+        # die Felder readonly, der Editor mutiert nie den laufenden Timer.
+        start_var, end_var, start_entry, end_entry, resolve_times = self._build_time_fields(
+            win, 2, start_str, stop_str, entry_cfg, lbl_cfg
+        )
         if is_live:
             start_entry.config(state="readonly")
-            _ToolTip(start_entry, "Laufende Session — zuerst über den Stop-Button beenden.")
-        elif start_id is None:
-            _ToolTip(start_entry, "Kein Start vorhanden — Zeit eintragen, um einen Start nachzutragen.")
-
-        # Endzeit. Fehlt der Stop, kann er nachgetragen werden — AUSSER die Session
-        # läuft gerade wirklich (Live-Timer). Für die echte Live-Zeile bleibt das
-        # Feld readonly (zuerst über den Stop-Button beenden); damit mutiert der
-        # Editor niemals den laufenden In-Memory-Timer/Pausen-Zustand.
-        Label(win, text="Ende (HH:MM):", **lbl_cfg).grid(row=3, column=0, padx=8, pady=4, sticky="w")
-        end_var = StringVar(value=stop_str)
-        end_entry = Entry(win, textvariable=end_var, **entry_cfg, width=30)
-        end_entry.grid(row=3, column=1, padx=8, pady=4, sticky="ew")
-        if stop_id is None:
-            if is_live:
-                end_entry.config(state="readonly")
-                _ToolTip(end_entry, "Laufende Session — zuerst über den Stop-Button beenden.")
-            else:
+            end_entry.config(state="readonly")
+            _ToolTip(start_entry, "Laufende Session — Sitzung → »Laufende Sitzung korrigieren...«")
+            _ToolTip(end_entry, "Laufende Session — zuerst über den Stop-Button beenden.")
+        else:
+            if start_id is None:
+                _ToolTip(start_entry, "Kein Start vorhanden — Zeit eintragen, um einen Start nachzutragen.")
+            if stop_id is None:
                 _ToolTip(end_entry, "Kein Ende vorhanden — Zeit eintragen, um die Session abzuschließen.")
 
         # Notiz (je Projekt/Tag)
-        Label(win, text="Notiz:", **lbl_cfg).grid(row=4, column=0, padx=8, pady=4, sticky="w")
+        Label(win, text="Notiz:", **lbl_cfg).grid(row=5, column=0, padx=8, pady=4, sticky="nw")
         # Gleiches Widget wie im Hauptfenster: 2-zeiliges, umbrechendes Text —
         # ein einzeiliges Entry versteckt längere Notizen.
         note_entry_edit = Text(win, height=2, wrap="word", **entry_cfg, width=30)
         note_entry_edit.insert("1.0", initial_note)
-        note_entry_edit.grid(row=4, column=1, padx=8, pady=4, sticky="ew")
+        note_entry_edit.grid(row=5, column=1, padx=8, pady=4, sticky="ew")
         note_entry_edit.bind("<Return>", lambda _e: "break")  # Enter fügt keinen Umbruch ein
 
         def _note_edit_newline(_e):
@@ -2980,67 +3877,56 @@ class App:
             selectcolor="#C0C0C0",
             activebackground="#C0C0C0",
             font=("MS Sans Serif", 10),
-        ).grid(row=5, column=1, padx=8, pady=4, sticky="w")
+        ).grid(row=6, column=1, padx=8, pady=4, sticky="w")
 
         win.grid_columnconfigure(1, weight=1)
 
         btn_cfg = {"bg": "#D4D0C8", "fg": "black", "font": ("MS Sans Serif", 10), "relief": "raised", "borderwidth": 2}
         btn_frame = Frame(win, bg="#C0C0C0")
-        btn_frame.grid(row=6, column=0, columnspan=2, pady=10)
-
-        def _parse_hhmm(raw, label):
-            try:
-                t = datetime.strptime(raw, "%H:%M")
-                return t.hour, t.minute
-            except ValueError:
-                messagebox.showwarning("Fehler", f"Ungültige {label}: '{raw}'.\nErwartet: HH:MM", parent=win)
-                return None
+        btn_frame.grid(row=7, column=0, columnspan=2, pady=10)
 
         def _save():
             new_project = proj_combo.get().strip()
             if not new_project or new_project == NEW_PROJECT_LABEL:
                 messagebox.showwarning("Fehler", "Projekt darf nicht leer sein.", parent=win)
                 return
-            try:
-                d_part = datetime.strptime(date_var.get().strip(), UI_DATE_FORMAT)
-            except ValueError:
+            d_date = parse_ui_date(date_var.get())
+            if d_date is None:
                 messagebox.showwarning(
-                    "Fehler", f"Ungültiges Datum: '{date_var.get()}'.\nErwartet: TT-MM-JJJJ", parent=win
+                    "Fehler", f"Ungültiges Datum: '{date_var.get()}'.\nErwartet z. B. 26.05.2026", parent=win
                 )
                 return
+            d_part = datetime.combine(d_date, datetime.min.time())
 
             # Zeiten parsen. Ein leeres Feld ist nur erlaubt, wenn es noch KEIN
             # zugehöriges Event gibt (dann bleibt die Seite einfach offen); ist
             # ein Wert eingetragen, wo bisher kein Event war, wird er nachgetragen.
-            start_raw = start_var.get().strip()
-            end_raw = end_var.get().strip()
-            start_dt = stop_dt = None
-            if start_id is not None or start_raw:
-                hm = _parse_hhmm(start_raw, "Startzeit")
-                if hm is None:
-                    return
-                start_dt = d_part.replace(hour=hm[0], minute=hm[1], second=0)
-            if stop_id is not None or end_raw:
-                hm = _parse_hhmm(end_raw, "Endzeit")
-                if hm is None:
-                    return
-                stop_dt = d_part.replace(hour=hm[0], minute=hm[1], second=0)
+            try:
+                start_dt, stop_dt, crosses = resolve_times(
+                    d_date, need_start=start_id is not None, need_end=stop_id is not None
+                )
+            except ValueError as e:
+                messagebox.showwarning("Zeit prüfen", str(e), parent=win)
+                return
             if start_dt is None and stop_dt is None:
                 messagebox.showwarning("Fehler", "Mindestens Start- oder Endzeit angeben.", parent=win)
                 return
-            if start_dt and stop_dt and stop_dt < start_dt:
-                # Ende vor Start: entweder eine Session über Mitternacht
-                # (23:50 → 00:30) oder schlicht vertauschte/vertippte Zeiten.
-                # Nie still umdeuten — erst nach Rückfrage auf den Folgetag
-                # legen; „Nein" bricht ohne Speichern ab (alter Schutz gegen
-                # Vertauscher, sonst entstünde eine fast 24-h-Session).
-                if not messagebox.askyesno(
-                    "Endzeit vor Startzeit",
-                    "Endzeit liegt vor Startzeit — als Mitternachts-Session in den Folgetag speichern?",
-                    parent=win,
-                ):
-                    return
-                stop_dt += timedelta(days=1)
+            if crosses and not messagebox.askyesno(
+                "Endzeit vor Startzeit",
+                "Endzeit liegt vor Startzeit — als Mitternachts-Session in den Folgetag speichern?",
+                parent=win,
+            ):
+                # Nie still umdeuten: „Nein" bricht ohne Speichern ab (Schutz
+                # gegen vertauschte Zeiten, sonst entstünde eine ~24-h-Session).
+                return
+
+            # Unveränderte HH:MM → Original-Zeitstempel inkl. Sekunden behalten;
+            # sonst verschöbe jedes Speichern (z. B. nur Notiz geändert) die
+            # Dauer still um bis zu ±59 s.
+            if start_dt is not None and start_ts is not None and start_dt == start_ts.replace(second=0, microsecond=0):
+                start_dt = start_ts
+            if stop_dt is not None and stop_ts is not None and stop_dt == stop_ts.replace(second=0, microsecond=0):
+                stop_dt = stop_ts
 
             # Doppel-Stop-Guard: Zeigte eine (veraltete) Ansicht die Session als
             # offen, obwohl in der DB längst ein Stop zum Start gehört, würde
@@ -3059,35 +3945,10 @@ class App:
                 except Exception:
                     logger.exception("Doppel-Stop-Prüfung fehlgeschlagen")
 
-            # Überschneidung mit anderer Session desselben Projekts? Kandidaten
-            # über das Timestamp-Fenster des Zieltags laden (deckt Mitternachts-
-            # Sessions ab); warnen, aber auf Wunsch erlauben (robust gepaart via
-            # FIFO-Anzeige).
+            # Überschneidung mit anderen Sessions des Benutzers (alle Projekte)?
+            # Warnen, aber auf Wunsch erlauben (robust gepaart via FIFO-Anzeige).
             own_ids = {i for i in (start_id, stop_id, eff_stop_id) if i is not None}
-            try:
-                ov_lo, ov_hi = _timestamp_window(d_part.date(), d_part.date())
-                ov_events = fetch_day_events(self.db_conn, ov_lo, ov_hi, user=user, project=new_project)
-                day_sessions = self._pair_day_sessions(ov_events)
-            except sqlite3.Error:
-                logger.exception("Überschneidungs-Prüfung fehlgeschlagen — speichere ohne Overlap-Warnung")
-                day_sessions = []
-            ps = start_dt or datetime.min
-            pe = stop_dt or datetime.max
-            overlap = False
-            for s in day_sessions:
-                if (s["start_id"] in own_ids) or (s["stop_id"] in own_ids):
-                    continue  # die gerade bearbeitete Session selbst
-                es = s["start_ts"] or datetime.min
-                ee = s["stop_ts"] or datetime.max
-                if ps < ee and es < pe:  # echte Intervall-Überschneidung
-                    overlap = True
-                    break
-            if overlap and not messagebox.askyesno(
-                "Überschneidung",
-                "Diese Zeiten überschneiden sich mit einer anderen Session "
-                f"desselben Projekts ({new_project}).\n\nTrotzdem speichern?",
-                parent=win,
-            ):
+            if not self._overlap_confirm(win, user, d_part.date(), start_dt, stop_dt, own_ids):
                 return
 
             # Schreiben: vorhandene Events aktualisieren, fehlende nachtragen.
@@ -3111,9 +3972,22 @@ class App:
             today_iso = datetime.now().date().strftime(DATE_FORMAT)
             key_changed = (new_project != project) or (new_iso != orig_iso)
             if key_changed:
-                # Session verschoben → Notiz/✓ wandern bewusst mit.
-                set_daily_note(self.db_conn, user, new_project, new_iso, new_note)
-                set_daily_transferred(self.db_conn, user, new_project, new_iso, new_transferred, today_iso)
+                # Session verschoben → Notiz/✓ wandern mit. Hat der Ziel-Tag
+                # schon eine eigene Notiz/✓, wird NICHT überschrieben: Notizen
+                # werden zusammengeführt, ein vorhandener ✓-Status bleibt.
+                target = get_daily_meta(self.db_conn, user, new_project, new_iso)
+                t_note = (target.get("note") or "").strip()
+                if t_note and new_note and new_note not in t_note:
+                    # Nicht kürzen: beide Notizen bleiben vollständig erhalten.
+                    merged = f"{t_note}\n{new_note}"
+                elif t_note:
+                    merged = t_note
+                else:
+                    merged = new_note
+                if merged != t_note:
+                    set_daily_note(self.db_conn, user, new_project, new_iso, merged)
+                if not t_note and not target.get("transferred"):
+                    set_daily_transferred(self.db_conn, user, new_project, new_iso, new_transferred, today_iso)
             else:
                 if new_note != initial_note:
                     set_daily_note(self.db_conn, user, new_project, new_iso, new_note)
@@ -3134,22 +4008,10 @@ class App:
             win.destroy()
 
         def _delete():
-            times, dur = self._session_times_str(session)
-            if not messagebox.askyesno(
-                "Session löschen",
-                f"Diese Session wirklich löschen?\n\nProjekt: {project}\n{times}  ({dur})",
-                parent=win,
-            ):
-                return
-            ok = delete_session(self.db_conn, start_id, stop_id)
-            if ok:
-                self.write("Session gelöscht.")
-                self._combobox_dirty = True
-                self._refresh_comboboxes()
-                self._force_date_refresh()
-                win.destroy()
-            else:
-                messagebox.showerror("Fehler", "Session konnte nicht gelöscht werden.", parent=win)
+            # Undo statt Rückfrage: sofort löschen, Statusleiste bietet
+            # „Rückgängig" (Strg+Z) an.
+            win.destroy()
+            self._delete_session_with_undo(session)
 
         Button(btn_frame, text="Speichern", command=_save, **btn_cfg).pack(side="left", padx=5)
         Button(
@@ -3172,6 +4034,207 @@ class App:
         self._fit_and_center(win, min_w=460)
         return "break"
 
+    def _delete_session_with_undo(self, session: dict) -> None:
+        """Löscht eine Session sofort und bietet „Rückgängig" an (kein Bestätigungsdialog)."""
+        start_id, stop_id = session.get("start_id"), session.get("stop_id")
+        user, project = session.get("user"), session.get("project")
+        if stop_id is None and self.session_active.get((user, project), False):
+            self.write("Laufende Session — bitte zuerst stoppen.", error=True)
+            return
+        backup = fetch_events_by_ids(self.db_conn, [start_id, stop_id])
+        if not delete_session(self.db_conn, start_id, stop_id):
+            self.write("Session konnte nicht gelöscht werden.", error=True)
+            return
+        times, dur = self._session_times_str(session)
+        self._combobox_dirty = True
+        self._refresh_comboboxes()
+        self._force_date_refresh()
+        self._flash_status(
+            f"Session gelöscht: {project} {times} ({dur}).",
+            undo=(lambda: restore_events(self.db_conn, backup)) if backup else None,
+        )
+
+    def _resume_session_from_row(self, session: dict) -> None:
+        """„Weiter": dasselbe Projekt jetzt erneut starten (ein Klick statt Formular)."""
+        project = session.get("project")
+        if not project:
+            return
+        if self._break_active:
+            self.write("Bitte zuerst die Pause beenden.", error=True)
+            return
+        if self.timer_running:
+            if self._get_project_silent() == project:
+                self.write(f"»{project}« läuft bereits.")
+                return
+            self._switch_running_project(self._get_project_silent(), project)
+            return
+        self._set_project(project)
+        self._sync_mini_project_combo()
+        self.start_session()
+
+    def _adjust_running_session(self) -> None:
+        """Startzeit einer laufenden Session korrigieren bzw. rückwirkend stoppen.
+
+        Typisch: „Start vergessen, habe vor 15 min angefangen" oder „Stop
+        vergessen, war um 17:30 fertig" (Tyme/Timing-Muster: −5/−15-Knöpfe,
+        „an letzten Eintrag anschließen").
+        """
+        name, project = self._get_name_silent(), self._get_project_silent()
+        if not (
+            self.timer_running
+            and not self._break_active
+            and name
+            and project
+            and self.session_active.get((name, project))
+        ):
+            messagebox.showinfo(
+                "Laufende Sitzung korrigieren",
+                "Es läuft gerade keine Sitzung.\n\nVergangene Zeiten: Doppelklick auf den Eintrag in der Liste "
+                "oder »+ Eintrag« zum Nachtragen.",
+                parent=self.master,
+            )
+            return
+        open_start = get_latest_open_start(self.db_conn, name, project)
+        if open_start is None:
+            self.write("Start der laufenden Session nicht gefunden.", error=True)
+            return
+        start_id, start_ts = open_start
+        prev_stop = get_last_stop_on_day(self.db_conn, name, start_ts.date())
+        if prev_stop is not None and prev_stop > start_ts:
+            prev_stop = None
+
+        win = Toplevel(self.master)
+        win.title("Laufende Sitzung korrigieren")
+        win.configure(bg="#C0C0C0")
+        win.withdraw()
+        win.transient(self.master)
+        lbl_cfg = {"bg": "#C0C0C0", "fg": "black", "font": ("MS Sans Serif", 10)}
+        entry_cfg = {
+            "font": ("MS Sans Serif", 10),
+            "bg": "#FFFFFF",
+            "fg": "black",
+            "relief": "sunken",
+            "borderwidth": 2,
+        }
+        btn_cfg = {"bg": "#D4D0C8", "fg": "black", "font": ("MS Sans Serif", 10), "relief": "raised", "borderwidth": 2}
+        small_btn = {**btn_cfg, "font": ("MS Sans Serif", 9), "padx": 4, "pady": 0}
+
+        Label(win, text=f"Projekt: {project}", **lbl_cfg).grid(
+            row=0, column=0, columnspan=2, padx=8, pady=(8, 4), sticky="w"
+        )
+        Label(win, text="Gestartet um:", **lbl_cfg).grid(row=1, column=0, padx=8, pady=4, sticky="w")
+        start_var = StringVar(value=start_ts.strftime("%H:%M"))
+        start_entry = Entry(win, textvariable=start_var, **entry_cfg, width=10)
+        start_entry.grid(row=1, column=1, padx=8, pady=4, sticky="w")
+        _ToolTip(start_entry, self.TIME_INPUT_HINT)
+
+        nudges = Frame(win, bg="#C0C0C0")
+        nudges.grid(row=2, column=1, padx=8, pady=(0, 6), sticky="w")
+
+        def _nudge(minutes: int):
+            hm = parse_clock(start_var.get()) or (start_ts.hour, start_ts.minute)
+            base = datetime.combine(start_ts.date(), datetime.min.time()).replace(hour=hm[0], minute=hm[1])
+            start_var.set((base + timedelta(minutes=minutes)).strftime("%H:%M"))
+
+        for label, delta in (("-15", -15), ("-5", -5), ("+5", 5)):
+            Button(nudges, text=label, command=lambda m=delta: _nudge(m), **small_btn).pack(side="left", padx=(0, 3))
+        if prev_stop is not None:
+            Button(
+                nudges,
+                text=f"an letzten Eintrag ({prev_stop:%H:%M})",
+                command=lambda: start_var.set(prev_stop.strftime("%H:%M")),
+                **small_btn,
+            ).pack(side="left", padx=(6, 0))
+
+        Label(win, text="Stoppen um:", **lbl_cfg).grid(row=3, column=0, padx=8, pady=4, sticky="w")
+        stop_var = StringVar(value="")
+        stop_entry = Entry(win, textvariable=stop_var, **entry_cfg, width=10)
+        stop_entry.grid(row=3, column=1, padx=8, pady=4, sticky="w")
+        Label(
+            win,
+            text="leer = läuft weiter · z. B. 17:30 für einen vergessenen Stopp",
+            bg="#C0C0C0",
+            fg="#404040",
+            font=("MS Sans Serif", 8),
+        ).grid(row=4, column=1, padx=8, sticky="w")
+
+        def _save():
+            # Während der Dialog offen war, können Pomodoro-Pause oder Idle-
+            # Auto-Stop eingegriffen haben (der Grab hält after-Ticks nicht auf).
+            current = get_latest_open_start(self.db_conn, name, project)
+            if (
+                not self.timer_running
+                or self._break_active
+                or not self.session_active.get((name, project))
+                or current is None
+                or current[0] != start_id
+            ):
+                messagebox.showinfo(
+                    "Sitzung geändert",
+                    "Die Sitzung wurde inzwischen pausiert oder gestoppt — bitte erneut öffnen.",
+                    parent=win,
+                )
+                win.destroy()
+                return
+            hm = parse_clock(start_var.get())
+            if hm is None:
+                messagebox.showwarning("Zeit prüfen", f"Startzeit nicht erkannt ({self.TIME_INPUT_HINT}).", parent=win)
+                return
+            new_start = datetime.combine(start_ts.date(), datetime.min.time()).replace(hour=hm[0], minute=hm[1])
+            now = datetime.now()
+            if new_start > now:
+                # z. B. 23:50 eingegeben, Session läuft seit 00:10 → Vortag gemeint.
+                new_start -= timedelta(days=1)
+            if new_start > now:
+                messagebox.showwarning("Zeit prüfen", "Der Start liegt in der Zukunft.", parent=win)
+                return
+            stop_dt = None
+            if stop_var.get().strip():
+                shm = parse_clock(stop_var.get())
+                if shm is None:
+                    messagebox.showwarning(
+                        "Zeit prüfen", f"Stoppzeit nicht erkannt ({self.TIME_INPUT_HINT}).", parent=win
+                    )
+                    return
+                stop_dt = datetime.combine(new_start.date(), datetime.min.time()).replace(hour=shm[0], minute=shm[1])
+                if stop_dt <= new_start:
+                    stop_dt += timedelta(days=1)
+                if stop_dt > now:
+                    messagebox.showwarning("Zeit prüfen", "Die Stoppzeit liegt in der Zukunft.", parent=win)
+                    return
+            if not self._overlap_confirm(win, name, new_start.date(), new_start, stop_dt or now, {start_id}):
+                return
+            if new_start != start_ts:
+                if not update_event(self.db_conn, start_id, project, new_start.strftime(TIMESTAMP_FORMAT)):
+                    messagebox.showerror("Fehler", "Startzeit konnte nicht gespeichert werden.", parent=win)
+                    return
+                # Live-Anzeige mitziehen: elapsed = now - timer_start_time + gespeicherte Tagesdauer.
+                shift = (new_start - start_ts).total_seconds()
+                if self.timer_start_time:
+                    self.timer_start_time += shift
+                if self._session_started_ts:
+                    self._session_started_ts += shift
+                self._mark_dirty()
+            win.destroy()
+            if stop_dt is not None:
+                self.stop_session(stop_timestamp=stop_dt)
+                self._flash_status(f"Session {new_start:%H:%M}–{stop_dt:%H:%M} gestoppt.")
+            else:
+                self._force_date_refresh()
+                if new_start != start_ts:
+                    self._flash_status(f"Startzeit auf {new_start:%H:%M} korrigiert.")
+
+        bf = Frame(win, bg="#C0C0C0")
+        bf.grid(row=5, column=0, columnspan=2, pady=10)
+        Button(bf, text="Speichern", command=_save, **btn_cfg).pack(side="left", padx=5)
+        Button(bf, text="Abbrechen", command=win.destroy, **btn_cfg).pack(side="left", padx=5)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.bind("<Return>", lambda e: self._on_dialog_return(e, _save))
+        win.grid_columnconfigure(1, weight=1)
+        self._fit_and_center(win, min_w=400)
+        start_entry.focus_set()
+        start_entry.select_range(0, END)
+
     def _check_suspend_gap(self) -> None:
         """Erkennt Suspend/Hibernate zwischen zwei Timer-Ticks und stoppt rückdatiert.
 
@@ -3188,13 +4251,18 @@ class App:
         Aufwachen zuerst der abgelaufene Pausen-Countdown ``_finish_break``
         mit Auto-Resume auslösen und die Session auf „jetzt" weiterbuchen.
 
+        Unter Windows zählt ``time.monotonic()`` (GetTickCount64) Sleep und
+        Hibernate MIT — der Detektor hätte dort nie gefeuert. Daher liefert
+        ``_suspend_excluding_monotonic`` unter Windows
+        QueryUnbiasedInterruptTime (ohne Schlafzeit).
+
         Dokumentierte Grenzen: Suspend < 180 s zählt als Arbeit (gewollt,
         Kurzpausen-Regel); manuelle Uhr-/NTP-Vorwärtssprünge > 3 min wirken
-        wie Suspend (selten, akzeptiert); unter Windows Modern Standby kann
-        die Monotonic-Uhr weiterlaufen → Detektor feuert dort ggf. nicht,
-        der Idle-Auto-Stop greift nach dem Aufwachen als Fallback.
+        wie Suspend (selten, akzeptiert). Ob QueryUnbiasedInterruptTime auch
+        im Modern Standby (S0ix) pausiert, ist nicht verifiziert — dort
+        greift notfalls weiter der Idle-Auto-Stop nach dem Aufwachen.
         """
-        now_wall, now_mono = time.time(), time.monotonic()
+        now_wall, now_mono = time.time(), _suspend_excluding_monotonic()
         prev_wall = self._last_tick_wall
         gap = (now_wall - prev_wall) - (now_mono - self._last_tick_monotonic)
         self._last_tick_wall, self._last_tick_monotonic = now_wall, now_mono
@@ -3302,6 +4370,7 @@ class App:
     def _timer_tick(self):
         self._check_suspend_gap()
         self._check_day_rollover()
+        self._maybe_remind()
         project = self._get_project_silent()
         name = self._get_name_silent()
 
@@ -3336,7 +4405,7 @@ class App:
             # der DB gestoppt und session_active False → dieser Zweig läuft
             # dann gar nicht.)
             if (self.timer_running or self._break_active) and self._is_viewing_today():
-                start_ts = self.timer_start_time or time.time()
+                start_ts = self._live_segment_start_today()
                 elapsed_time = time.time() - start_ts + daily_dur
             else:
                 elapsed_time = daily_dur
@@ -3422,7 +4491,7 @@ class App:
         Der Stop wird um die Idle-Dauer **rückdatiert** — die Inaktivität selbst
         zählt nicht als Arbeitszeit. Kurze Abwesenheiten (z. B. eine 5-min-
         Pomodoro-Pause) bleiben Arbeitszeit: die Schwelle ist
-        ``idle_timeout_minutes`` (Default 120, 0 = deaktiviert) und während
+        ``idle_timeout_minutes`` (Default 60, 0 = deaktiviert) und während
         einer aktiven Pause (``_break_active``) wird gar nicht geprüft."""
         if self.idle_timeout_minutes <= 0 or not self.timer_running or self._break_active:
             return
@@ -3466,7 +4535,7 @@ class App:
             # session_active True) zählt in der Anzeige weiter.
             live = self.timer_running or (self._break_active and self.session_active.get((name, project), False))
             if live and self._is_viewing_today():
-                start_ts = self.timer_start_time or time.time()
+                start_ts = self._live_segment_start_today()
                 elapsed_time = time.time() - start_ts + duration
             else:
                 elapsed_time = duration
@@ -3511,7 +4580,7 @@ class App:
             self._transferred_var.set(False)
             self.transferred_check.configure(state="disabled")
             self._note_loaded_key = None
-            self._update_note_placeholder()
+            self._on_note_typing()
             return
         meta = get_daily_meta(self.db_conn, name, project, date_iso)
         self.note_entry.delete("1.0", END)
@@ -3520,7 +4589,8 @@ class App:
         self.transferred_check.configure(state="normal")
         self._note_loaded_key = (name, project, date_iso)
         self._note_loaded_text = meta["note"]
-        self._update_note_placeholder()
+        self.note_entry.edit_reset()  # Strg+Z im Feld nicht über den Ladevorgang hinaus
+        self._on_note_typing()
 
     def _flush_pending_note(self) -> bool:
         """Persistiert eine noch nicht gespeicherte Notiz aus dem Eingabefeld.
@@ -3541,16 +4611,25 @@ class App:
         if self._note_loaded_key is None:
             return False
         name, project, date_iso = self._note_loaded_key
-        cleaned = clamp_note(self.note_entry.get("1.0", "end-1c"))
+        raw = self.note_entry.get("1.0", "end-1c")
+        if raw == self._note_loaded_text:
+            # Unberührt — nie zurückschreiben (eine überlange, z. B. durch
+            # Zusammenführen entstandene Notiz würde sonst still gekürzt).
+            return False
+        cleaned = clamp_note(raw)
         if cleaned == self._note_loaded_text:
             return False
         # Feld auf die normalisierte Form bringen (Kürzung sichtbar machen).
-        if cleaned != self.note_entry.get("1.0", "end-1c"):
+        if cleaned != raw:
             self.note_entry.delete("1.0", END)
             self.note_entry.insert("1.0", cleaned)
-        self._update_note_placeholder()
+        truncated = note_word_count(raw) > NOTE_MAX_WORDS or len(raw.strip().splitlines()) > 6
+        self._on_note_typing()
         set_daily_note(self.db_conn, name, project, date_iso, cleaned)
         self._note_loaded_text = cleaned
+        if truncated:
+            # Nie still kürzen: sichtbar machen, was passiert ist.
+            self._flash_status(f"Notiz auf {NOTE_MAX_WORDS} Wörter / 6 Zeilen gekürzt gespeichert.")
         return True
 
     def _on_transferred_toggled(self) -> None:
@@ -3589,6 +4668,128 @@ class App:
             w.delete("sel.first", "sel.last")
         w.insert("insert", "\n")
         return "break"
+
+    def _on_note_typing(self) -> None:
+        """Nach jeder Änderung im Notizfeld: Platzhalter, Höhe, Wortzähler."""
+        self._update_note_placeholder()
+        self._autosize_note_entry()
+        self._update_note_counter()
+
+    def _autosize_note_entry(self) -> None:
+        """Notizfeld wächst mit dem Inhalt: 1 Zeile bis ``note_field_max_lines``.
+
+        Gezählt werden *Anzeige*-Zeilen (inkl. Wortumbruch), nicht nur
+        harte Umbrüche. Vor dem ersten Layout liefert Tk 0 — dann bleibt die
+        Höhe unverändert und der <Configure>-Handler misst nach.
+        """
+        w = getattr(self, "note_entry", None)
+        if w is None:
+            return
+        max_lines = int(self.config.get("note_field_max_lines", 4))
+        try:
+            res = w.count("1.0", "end-1c", "displaylines")
+            lines = (res[0] if isinstance(res, tuple) else res) or 0
+            lines += 1  # count() liefert Zeilen-*Übergänge*
+        except Exception:  # noqa: BLE001 — Messung ist Best-Effort
+            return
+        if not w.get("1.0", "end-1c"):
+            lines = 1
+        target = max(1, min(max_lines, lines))
+        if int(w.cget("height")) != target:
+            w.configure(height=target)
+
+    def _update_note_counter(self) -> None:
+        """Wortzähler erst kurz vor dem Limit (weiches Limit, GOV.UK-Muster)."""
+        lbl = getattr(self, "_note_counter_label", None)
+        if lbl is None:
+            return
+        n = note_word_count(self.note_entry.get("1.0", "end-1c"))
+        if n > NOTE_MAX_WORDS:
+            lbl.config(text=f"{n}/{NOTE_MAX_WORDS} Wörter - zu lang", fg="#B00020")
+        elif n >= NOTE_MAX_WORDS - 9:
+            lbl.config(text=f"{n}/{NOTE_MAX_WORDS} Wörter", fg="#404040")
+        else:
+            lbl.config(text="")
+
+    def _on_note_escape(self, _event=None) -> str:
+        """Esc im Notizfeld: ungespeicherte Änderung verwerfen, Fokus abgeben."""
+        current = self.note_entry.get("1.0", "end-1c")
+        if self._note_loaded_key is not None and current != self._note_loaded_text:
+            self.note_entry.delete("1.0", END)
+            self.note_entry.insert("1.0", self._note_loaded_text)
+            self._on_note_typing()
+            self._flash_status("Notiz-Änderung verworfen.", ms=4000)
+        self.master.focus_set()
+        return "break"
+
+    def _show_note_menu(self, event) -> str:
+        """Rechtsklick im Notizfeld: Bearbeiten + frühere Notizen des Projekts.
+
+        Tk-Textfelder haben unter Windows kein eigenes Kontextmenü — ohne
+        dieses Menü gäbe es dort kein Kopieren/Einfügen per Maus.
+        """
+        w = self.note_entry
+        menu = Menu(w, tearoff=0)
+        # Tk räumt Menüs (samt Kaskade) nicht selbst ab — sonst wächst mit
+        # jedem Rechtsklick ein Widget über die App-Laufzeit.
+        menu.bind("<Unmap>", lambda _e: menu.after_idle(menu.destroy))
+        has_sel = bool(w.tag_ranges("sel"))
+        menu.add_command(
+            label="Ausschneiden", state="normal" if has_sel else "disabled", command=lambda: w.event_generate("<<Cut>>")
+        )
+        menu.add_command(
+            label="Kopieren", state="normal" if has_sel else "disabled", command=lambda: w.event_generate("<<Copy>>")
+        )
+        menu.add_command(
+            label="Einfügen", command=lambda: (w.event_generate("<<Paste>>"), w.after_idle(self._on_note_typing))
+        )
+        menu.add_separator()
+        recent_menu = Menu(menu, tearoff=0)
+        name, project = self._get_name_silent(), self._get_project_silent()
+        recent = (
+            get_recent_notes(self.db_conn, name, project, exclude_date=self._selected_date_iso())
+            if name and project
+            else []
+        )
+        for note in recent:
+            label = " ".join(note.split())
+            if len(label) > 60:
+                label = label[:57] + "..."
+            recent_menu.add_command(label=label, command=lambda n=note: self._insert_recent_note(n))
+        if recent:
+            menu.add_cascade(label="Frühere Notizen", menu=recent_menu)
+        else:
+            menu.add_command(label="Frühere Notizen (keine)", state="disabled")
+        menu.add_separator()
+        changed = self._note_loaded_key is not None and w.get("1.0", "end-1c") != self._note_loaded_text
+        menu.add_command(
+            label="Änderung verwerfen",
+            accelerator="Esc",
+            state="normal" if changed else "disabled",
+            command=self._on_note_escape,
+        )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def _insert_recent_note(self, note: str) -> None:
+        """Frühere Notiz übernehmen: leeres Feld → einsetzen, sonst anhängen."""
+        w = self.note_entry
+        current = w.get("1.0", "end-1c").strip()
+        if not current:
+            w.delete("1.0", END)
+            w.insert("1.0", note)
+        else:
+            w.insert("end-1c", ("\n" if "\n" in note else " ") + note)
+        w.focus_set()
+        w.mark_set("insert", "end-1c")
+        self._on_note_typing()
+        # Sofort speichern — wie Enter; sonst ginge die Übernahme bei einem
+        # Datumswechsel ohne Fokus-Verlust verloren (Flush fängt das zwar ab,
+        # aber Liste/Woche sollen die Notiz direkt zeigen).
+        self._on_note_changed()
 
     def _update_note_placeholder(self) -> None:
         """Blendet das „Notiz…"-Overlay ein, solange das Feld leer ist."""
@@ -3630,7 +4831,7 @@ class App:
         total = self._total_cache_val
         t_min, t_sec = divmod(int(total), 60)
         t_hr, t_min = divmod(t_min, 60)
-        self.timer_total_label.config(text=f"\u03a3 Projekt: {t_hr:02}:{t_min:02}:{t_sec:02}")
+        self.timer_total_label.config(text=f"\u03a3 Projekt gesamt: {t_hr:02}:{t_min:02}:{t_sec:02}")
 
         view_date = self._get_selected_date()
         break_key = (name, view_date)

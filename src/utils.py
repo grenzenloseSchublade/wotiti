@@ -6,6 +6,7 @@ import glob
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Callable
@@ -92,10 +93,29 @@ POMODORO_INT_RANGES = {
     "pomodoro_long_break_every": (2, 12, 4),
 }
 
+
+def _system_user_name() -> str:
+    """Windows-/OS-Anmeldename als Vorschlag für den Standard-Benutzer."""
+    try:
+        import getpass  # noqa: PLC0415
+
+        name = (getpass.getuser() or "").strip()
+    except Exception:  # noqa: BLE001 — getpass wirft je nach Umgebung KeyError/OSError
+        name = ""
+    return name or "Benutzer"
+
+
+# Sollstunden je Wochentag (Mo–So) — Default 40-h-Woche.
+DEFAULT_TARGET_HOURS = [8.0, 8.0, 8.0, 8.0, 8.0, 0.0, 0.0]
+TRANSFER_ROUND_STEPS = (0, 5, 6, 10, 15, 30)
+AI_PROVIDERS = ("anthropic", "openai")
+
 DEFAULT_CONFIG = {
     "database_path": DATABASE_PATH,
-    "default_user": "Hans",
-    "default_project": "1",
+    "default_user": _system_user_name(),
+    # "" = zuletzt genutztes Projekt (``last_project``) beim Start vorwählen.
+    "default_project": "",
+    "last_project": "",
     "dashboard_port": 8052,
     "theme": "Modern",
     "window_geometry": "",
@@ -111,10 +131,12 @@ DEFAULT_CONFIG = {
     "single_instance": True,
     # Automatischer Stopp einer laufenden Session nach so vielen Minuten
     # systemweiter Inaktivität (Maus/Tastatur). 0 deaktiviert die Funktion.
-    "idle_timeout_minutes": 120,
-    # Anzeigehöhe des Notizfelds im Hauptfenster (Zeilen, 1–6). Notizen dürfen
-    # eigene Umbrüche enthalten (Shift+Enter, max. 6 Zeilen via clamp_note).
-    "note_field_lines": 2,
+    "idle_timeout_minutes": 60,
+    # Maximale Höhe des Notizfelds im Hauptfenster (Zeilen, 1–6). Das Feld
+    # wächst mit dem Inhalt von 1 Zeile bis zu dieser Höhe (danach Scrollen).
+    # Notizen dürfen eigene Umbrüche enthalten (Shift+Enter, max. 6 Zeilen
+    # via clamp_note). Ersetzt das frühere feste "note_field_lines".
+    "note_field_max_lines": 4,
     # Wochenend-/Feiertags-Filter für Durchschnitts- und Trend-Statistiken.
     # Summen und Pies bleiben unangetastet.
     "holiday_country": "DE",
@@ -128,6 +150,31 @@ DEFAULT_CONFIG = {
     # ({Projektname: "#RRGGBB"}). Verhindert, dass Farben je nach Wochen-
     # zusammensetzung springen.
     "project_colors": {},
+    # Sollzeit (Stunden) je Wochentag Mo–So; Feiertage zählen als 0.
+    "target_hours": list(DEFAULT_TARGET_HOURS),
+    # Übertragen-Ansicht: Rundung der Projekt-Tagessumme (0 = keine) und
+    # Zeitformat fürs Kopieren ("hm" = 1:30, "decimal" = 1,50).
+    "transfer_round_minutes": 0,
+    "transfer_round_mode": "nearest",
+    "transfer_time_format": "hm",
+    # Tages-Backup: Zielordner ("" = <DB-Ordner>/backups) und Anzahl.
+    "backup_dir": "",
+    "backup_keep": 7,
+    # Erinnerungen: kein Timer während der Arbeitszeit / offene Übertragungen.
+    "remind_no_timer": True,
+    "remind_window": "08:00-18:00",
+    "remind_transfer": True,
+    # Passive Arbeitszeitgesetz-Hinweise in der Tagesliste.
+    "arbzg_hints": True,
+    "arbzg_max_daily_hours": 10,
+    "arbzg_rest_hours": 11,
+    # KI-Assistent (optional, opt-in). Schlüssel liegt verschlüsselt (Windows
+    # DPAPI, an das Benutzerkonto gebunden) in ``ai_api_key``.
+    "ai_enabled": False,
+    "ai_provider": "anthropic",
+    "ai_base_url": "",
+    "ai_model": "claude-haiku-5-5",
+    "ai_api_key": "",
 }
 
 
@@ -246,8 +293,11 @@ def _validate_config(cfg: dict) -> dict:
         # Untergrenze 0 = "deaktiviert" (siehe DEFAULT_CONFIG). Ohne Load-Time-
         # Coercion würde ein hand-editierter String/Negativwert beim Start am
         # int()-Aufruf in app.py crashen.
-        "idle_timeout_minutes": (0, 1440, 120),
-        "note_field_lines": (1, 6, 2),
+        "idle_timeout_minutes": (0, 1440, 60),
+        "note_field_max_lines": (1, 6, 4),
+        "backup_keep": (1, 365, 7),
+        "arbzg_max_daily_hours": (1, 24, 10),
+        "arbzg_rest_hours": (0, 24, 11),
         **POMODORO_INT_RANGES,
     }
     for key, (lo, hi, default) in int_fields.items():
@@ -265,9 +315,24 @@ def _validate_config(cfg: dict) -> dict:
             out[key] = bool(DEFAULT_CONFIG[key])
     if out.get("theme") not in THEMES:
         out["theme"] = "Modern"
-    for key in ("default_user", "default_project", "pomodoro_sound_local_path"):
+    for key in ("default_user", "pomodoro_sound_local_path"):
         if not isinstance(out.get(key), str) or not out[key].strip():
             out[key] = DEFAULT_CONFIG[key]
+    # Leer erlaubt ("" = zuletzt genutztes Projekt / Standard-Backup-Ordner).
+    for key in ("default_project", "last_project", "backup_dir", "ai_base_url", "ai_api_key", "remind_window"):
+        if not isinstance(out.get(key), str):
+            out[key] = DEFAULT_CONFIG[key]
+    if not isinstance(out.get("ai_model"), str) or not out["ai_model"].strip():
+        out["ai_model"] = DEFAULT_CONFIG["ai_model"]
+    if out.get("ai_provider") not in AI_PROVIDERS:
+        out["ai_provider"] = DEFAULT_CONFIG["ai_provider"]
+    if out.get("transfer_round_minutes") not in TRANSFER_ROUND_STEPS:
+        out["transfer_round_minutes"] = 0
+    if out.get("transfer_round_mode") not in ("nearest", "up"):
+        out["transfer_round_mode"] = "nearest"
+    if out.get("transfer_time_format") not in ("hm", "decimal"):
+        out["transfer_time_format"] = "hm"
+    out["target_hours"] = _coerce_target_hours(out.get("target_hours"))
     # database_path ist load-bearing: ein present-but-corrupt Wert (None, "",
     # Nicht-String) würde bis in den DB-Zugriff durchschlagen. Auf nicht-leeren
     # String prüfen, sonst auf den Default zurückfallen.
@@ -283,10 +348,25 @@ def _validate_config(cfg: dict) -> dict:
         "include_holidays_in_exclusion",
         "count_weekend_work",
         "entry_list_chronological",
+        "remind_no_timer",
+        "remind_transfer",
+        "arbzg_hints",
+        "ai_enabled",
     ):
         if not isinstance(out.get(key), bool):
             out[key] = bool(DEFAULT_CONFIG[key])
     return out
+
+
+def _coerce_target_hours(value) -> list[float]:
+    """Sollstunden-Liste (7 Werte, 0–24 h) prüfen; sonst Default."""
+    try:
+        vals = [float(v) for v in value]
+        if len(vals) == 7 and all(0 <= v <= 24 for v in vals):
+            return vals
+    except (TypeError, ValueError):
+        pass
+    return list(DEFAULT_TARGET_HOURS)
 
 
 def load_config() -> dict:
@@ -297,6 +377,8 @@ def load_config() -> dict:
         try:
             with open(CONFIG_PATH, encoding="utf-8") as f:
                 cfg = json.load(f)
+            if not isinstance(cfg, dict):
+                raise ValueError("config.json enthält kein JSON-Objekt")
             # Fehlende Schlüssel mit Defaults auffüllen. deepcopy, damit
             # mutable Defaults (project_colors) nie in die zurückgegebene
             # Config aliast werden — sonst vergiften spätere Mutationen
@@ -304,8 +386,15 @@ def load_config() -> dict:
             for key, value in DEFAULT_CONFIG.items():
                 cfg.setdefault(key, copy.deepcopy(value))
             return _validate_config(cfg)
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError, ValueError) as e:
             logger.warning("config.json konnte nicht gelesen werden (%s) — Defaults.", e)
+            # Kaputte Datei sichern, bevor das nächste save_config sie mit
+            # Defaults überschreibt (sonst wären Farben, Pfade, Schlüssel weg).
+            # Zeitgestempelt: eine zweite Beschädigung überschreibt die erste Sicherung nicht.
+            bak = CONFIG_PATH + datetime.now().strftime(".%Y%m%d-%H%M%S.bak")
+            with contextlib.suppress(OSError):
+                os.replace(CONFIG_PATH, bak)
+                logger.warning("Defekte Konfiguration gesichert als %s", bak)
     return copy.deepcopy(DEFAULT_CONFIG)
 
 
@@ -344,6 +433,226 @@ def clamp_note(text: str, max_words: int = 44, max_lines: int = 6) -> str:
     while kept and not kept[-1]:
         kept.pop()
     return "\n".join(kept)
+
+
+def note_word_count(text: str) -> int:
+    """Anzahl Wörter einer Notiz (wie ``clamp_note`` zählt)."""
+    return len((text or "").split())
+
+
+# ---------------------------------------------------------------------------
+# Tolerante Zeit-/Datumseingabe (Nachtragen/Bearbeiten von Sessions)
+# ---------------------------------------------------------------------------
+# Muster nach Clockify/Kimai: Nutzer tippen Uhrzeiten so, wie sie sie denken
+# („930", „9.30", „9h30", „17") statt exakt HH:MM. Dauerangaben („1h30",
+# „1,5h", „90m") stehen für „Start + Dauer".
+
+_RANGE_SPLIT = re.compile(r"\s*(?:-|–|—|bis)\s*")
+
+
+def parse_clock(text: str) -> tuple[int, int] | None:
+    """Uhrzeit tolerant parsen → (Stunde, Minute) oder None.
+
+    Akzeptiert: ``9``, ``09``, ``930``, ``0930``, ``9:30``, ``9.30``,
+    ``9,30``, ``9h30``, ``9 Uhr``, ``9:30 Uhr``, ``24:00`` wird abgelehnt.
+    """
+    raw = (text or "").strip().lower().removesuffix("uhr").strip()
+    if not raw:
+        return None
+    m = re.fullmatch(r"(\d{1,2})\s*[:.,h]\s*(\d{1,2})", raw)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        # "9.3" meint 9:30, nicht 9:03 (Dezimal-Schreibweise der Minuten).
+        if len(m.group(2)) == 1:
+            mi *= 10
+    elif re.fullmatch(r"\d{1,2}h?", raw):
+        h, mi = int(raw.rstrip("h")), 0
+    elif re.fullmatch(r"\d{3,4}", raw):
+        h, mi = int(raw[:-2]), int(raw[-2:])
+    else:
+        return None
+    if 0 <= h <= 23 and 0 <= mi <= 59:
+        return h, mi
+    return None
+
+
+def parse_duration_minutes(text: str) -> int | None:
+    """Dauer tolerant parsen → Minuten oder None.
+
+    Akzeptiert: ``1h30``, ``1h 30m``, ``1h``, ``90m``, ``90 min``, ``1,5h``,
+    ``1.5h``, ``+1:30`` (Plus-Präfix erzwingt Dauer statt Uhrzeit), ``+90``.
+    Eine nackte Zahl ohne Einheit/Plus ist KEINE Dauer (wäre als Uhrzeit
+    mehrdeutig, „130" = 01:30 Uhr).
+    """
+    raw = (text or "").strip().lower().replace(" ", "")
+    if not raw:
+        return None
+    forced = raw.startswith("+")
+    raw = raw.lstrip("+")
+    total: float | None = None
+    m = re.fullmatch(r"(\d+(?:[.,]\d+)?)h(?:(\d{1,2})(?:m|min)?)?", raw)
+    if m:
+        total = float(m.group(1).replace(",", ".")) * 60 + (int(m.group(2)) if m.group(2) else 0)
+    elif m := re.fullmatch(r"(\d+)(?:m|min)", raw):
+        total = int(m.group(1))
+    elif forced and (m := re.fullmatch(r"(\d{1,2}):(\d{2})", raw)):
+        total = int(m.group(1)) * 60 + int(m.group(2))
+    elif forced and (m := re.fullmatch(r"(\d+(?:[.,]\d+)?)", raw)):
+        # "+90" = Minuten, "+1,5" = Stunden (Komma/Punkt = Dezimalstunden).
+        val = m.group(1)
+        total = float(val.replace(",", ".")) * 60 if ("," in val or "." in val) else int(val)
+    if total is None or total <= 0 or total > 24 * 60:
+        return None
+    return int(round(total))
+
+
+def parse_time_range(text: str) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """Zeitspanne in EINEM Feld parsen: ``9-12:30``, ``9–12.30``, ``9 bis 12``.
+
+    Gibt ((h, m), (h, m)) zurück oder None, wenn ``text`` keine Spanne ist.
+    """
+    parts = _RANGE_SPLIT.split((text or "").strip(), maxsplit=1)
+    if len(parts) != 2:
+        return None
+    start, end = parse_clock(parts[0]), parse_clock(parts[1])
+    if start is None or end is None:
+        return None
+    return start, end
+
+
+def parse_ui_date(text: str, today=None):
+    """Datum tolerant parsen → ``date`` oder None.
+
+    Akzeptiert ``TT-MM-JJJJ`` (Anzeigeformat), ``TT.MM.JJJJ``, ``TT/MM/JJJJ``,
+    zweistellige Jahre (``26.5.26``) und Angaben ohne Jahr (``26.5.`` → das
+    laufende Jahr). ISO ``JJJJ-MM-TT`` wird ebenfalls erkannt.
+    """
+    from datetime import date as _date
+
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    today = today or datetime.today().date()
+    y_raw: str | None = "iso"  # ISO-Datum hat immer ein Jahr
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", raw)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    else:
+        m = re.fullmatch(r"(\d{1,2})[.\-/](\d{1,2})(?:[.\-/](\d{2}|\d{4})?)?\.?", raw)
+        if not m:
+            return None
+        d, mo = int(m.group(1)), int(m.group(2))
+        y_raw = m.group(3)
+        y = today.year if not y_raw else (2000 + int(y_raw) if len(y_raw) == 2 else int(y_raw))
+    try:
+        result = _date(y, mo, d)
+    except ValueError:
+        return None
+    if not y_raw and result > today:
+        # „28.12." im Januar meint den vergangenen Dezember, nicht die Zukunft.
+        with contextlib.suppress(ValueError):
+            result = _date(y - 1, mo, d)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Übertragen ins Firmensystem: Rundung + Format
+# ---------------------------------------------------------------------------
+
+
+def round_transfer_minutes(minutes: int, step: int, mode: str = "nearest") -> int:
+    """Rundet eine Projekt-Tagessumme (Minuten) auf ``step`` Minuten.
+
+    Gerundet wird bewusst NUR die Summe je Projekt und Tag (nicht jede
+    Einzelsession) — sonst addieren sich Rundungsfehler. ``mode``:
+    ``"nearest"`` (kaufmännisch, ab Hälfte auf) oder ``"up"`` (aufrunden).
+    Eine Summe > 0 wird nie auf 0 gerundet.
+    """
+    if step <= 1 or minutes <= 0:
+        return max(0, minutes)
+    if mode == "up":
+        rounded = -(-minutes // step) * step
+    else:
+        rounded = ((minutes + step // 2) // step) * step if step % 2 == 0 else int(minutes / step + 0.5) * step
+    return max(rounded, step)
+
+
+def fmt_transfer_duration(minutes: int, fmt: str = "hm") -> str:
+    """Minuten fürs Firmensystem formatieren: ``1:30`` oder ``1,50``."""
+    if fmt == "decimal":
+        return f"{minutes / 60:.2f}".replace(".", ",")
+    h, m = divmod(max(0, minutes), 60)
+    return f"{h}:{m:02d}"
+
+
+def target_hours_for(d, cfg: dict) -> float:
+    """Sollstunden für Tag ``d`` laut Config (Feiertag = 0)."""
+    hours = _coerce_target_hours(cfg.get("target_hours"))[d.weekday()]
+    if hours and is_holiday(d, country=cfg.get("holiday_country") or "DE", subdiv=cfg.get("holiday_subdiv") or None):
+        return 0.0
+    return hours
+
+
+# Bundesländer für die Feiertags-Region (Anzeige in den Einstellungen).
+DE_SUBDIVISIONS = {
+    "BW": "Baden-Württemberg",
+    "BY": "Bayern",
+    "BE": "Berlin",
+    "BB": "Brandenburg",
+    "HB": "Bremen",
+    "HH": "Hamburg",
+    "HE": "Hessen",
+    "MV": "Mecklenburg-Vorpommern",
+    "NI": "Niedersachsen",
+    "NW": "Nordrhein-Westfalen",
+    "RP": "Rheinland-Pfalz",
+    "SL": "Saarland",
+    "SN": "Sachsen",
+    "ST": "Sachsen-Anhalt",
+    "SH": "Schleswig-Holstein",
+    "TH": "Thüringen",
+}
+
+
+def arbzg_hints(
+    intervals: list[tuple[datetime, datetime]],
+    prev_last_stop: datetime | None = None,
+    max_daily_hours: float = 10,
+    rest_hours: float = 11,
+) -> list[str]:
+    """Passive Hinweise nach Arbeitszeitgesetz für EINEN Tag.
+
+    ``intervals``: (Start, Stopp) aller Sessions des Tages (projektübergreifend).
+    Prüft: Tageshöchstarbeitszeit (§3), Ruhepausen 30/45 min ab 6/9 h (§4,
+    nur Lücken ≥ 15 min zählen) und Ruhezeit zum Vortag (§5). Liefert kurze
+    Texte; leere Liste = unauffällig. Keine Rechtsberatung — nur Hinweise.
+    """
+    ivs = sorted((s, e) for s, e in intervals if s and e and e > s)
+    if not ivs:
+        return []
+    merged: list[list[datetime]] = []
+    for s, e in ivs:
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    worked_h = sum((e - s).total_seconds() for s, e in merged) / 3600
+    breaks_min = sum(
+        gap
+        for gap in ((merged[i + 1][0] - merged[i][1]).total_seconds() / 60 for i in range(len(merged) - 1))
+        if gap >= 15
+    )
+    hints: list[str] = []
+    if worked_h > max_daily_hours:
+        hints.append(f"über {max_daily_hours:g} h Arbeitszeit")
+    need = 45 if worked_h > 9 else 30 if worked_h > 6 else 0
+    if need and breaks_min < need:
+        hints.append(f"Pause {int(breaks_min)} von {need} min")
+    if prev_last_stop is not None and rest_hours > 0:
+        rest = (merged[0][0] - prev_last_stop).total_seconds() / 3600
+        if 0 <= rest < rest_hours:
+            hints.append(f"Ruhezeit {fmt_hours_hm(rest).removesuffix(' h')} < {rest_hours:g} h")
+    return hints
 
 
 def save_to_csv(data: pl.DataFrame, csv_path: str) -> None:
@@ -544,3 +853,68 @@ def find_latest_example_dataset(
             newest_param = max(param_candidates, key=os.path.getmtime)
 
     return newest, newest_param
+
+
+# ---------------------------------------------------------------------------
+# Autostart mit Windows (HKCU\...\Run — kein Admin nötig)
+# ---------------------------------------------------------------------------
+
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_VALUE = "WoTITI"
+
+
+def autostart_supported() -> bool:
+    return sys.platform.startswith("win")
+
+
+def _autostart_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    exe = sys.executable
+    pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    main = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
+    return f'"{pyw if os.path.isfile(pyw) else exe}" "{main}"'
+
+
+def get_autostart() -> bool:
+    if not autostart_supported():
+        return False
+    import winreg  # noqa: PLC0415
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+            winreg.QueryValueEx(key, _RUN_VALUE)
+            return True
+    except OSError:
+        return False
+
+
+def set_autostart(enabled: bool) -> bool:
+    """Trägt WoTITI in den Benutzer-Autostart ein bzw. aus. True bei Erfolg."""
+    if not autostart_supported():
+        return False
+    import winreg  # noqa: PLC0415
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, _RUN_VALUE, 0, winreg.REG_SZ, _autostart_command())
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    winreg.DeleteValue(key, _RUN_VALUE)
+        return True
+    except OSError as e:
+        logger.warning("Autostart konnte nicht geändert werden: %s", e)
+        return False
+
+
+def open_path(path: str) -> None:
+    """Ordner/Datei mit dem System-Standardprogramm öffnen."""
+    import subprocess  # noqa: PLC0415
+
+    if sys.platform.startswith("win"):
+        os.startfile(path)  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])

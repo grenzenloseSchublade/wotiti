@@ -26,7 +26,11 @@ WoTiTi ist eine lokal ausführbare Desktop-Anwendung zur Erfassung von Arbeitsze
 - Pomodoro-Unterstützung mit konfigurierbaren Arbeits- und Pausenintervallen
 - Auto-Stop bei Inaktivität (rückdatiert, konfigurierbares Idle-Timeout) und bei **Rechner-Standby** (Session endet automatisch zum Zeitpunkt vor dem Standby)
 - Mini-Modus als separates Always-on-top Fenster mit persistenter Position
-- Zeitmaschine: scrollbare 7-Tage-Wochenansicht mit Balkendiagramm, KW-Anzeige und Tages-/Wochen-Übertragen-Häkchen
+- Zeitmaschine: scrollbare 7-Tage-Wochenansicht mit Balkendiagramm, KW-Anzeige, **Soll/Saldo** und Tages-/Wochen-Übertragen-Häkchen
+- **Übertragen-Ansicht** (`Strg+U`): ein Tag, eine Zeile je Projekt, optional gerundet, Zeile/Tag kopieren, abhaken
+- Optionaler **KI-Assistent**: Stichpunkte → Buchungstext (Claude oder lokales Modell via Ollama/LM Studio; Vorschau vor dem Senden, Schlüssel DPAPI-verschlüsselt)
+- Sanfte **Erinnerungen** (kein Timer läuft / offene Übertragungen) und passive **Arbeitszeitgesetz-Hinweise**
+- Projekt-Schnellwahl `Strg+1…9`, Autostart mit Windows, konfigurierbarer Backup-Ordner
 - Native Menüleiste (Datei/Ansicht/Extras/Hilfe); sichtbare Buttons nur Start/Pause/Stop/Mini
 - Benutzer/Projekte in den Einstellungen **archivierbar** (ausblenden statt löschen — Daten bleiben erhalten)
 - Feiertags- und Wochenend-Erkennung (konfigurierbar: Land, Region)
@@ -111,7 +115,7 @@ Zeile 2 (kompakt, Tooltip bei Hover):
 
 Der Timer zeigt primär die **Tagesarbeitszeit** für das **im Datumsfeld gewählte Datum** (nicht nur „heute“). **Σ** bleibt die **Gesamtzeit des Projekts über alle Tage**. **▮▮** ist die **Tages-Pausensumme** für dasselbe gewählte Datum. Weitere Tooltips u. a. am Button **Auswertung** (Status Farbe) und am Pause-Timer.
 
-**Datumsfeld (TT-MM-JJJJ)**  
+**Datumsfeld (TT-MM-JJJJ, Eingabe auch 26.05.2026 oder 26.5.)**  
 Steuert die **Ereignisliste** (nur Einträge dieses Tages) und die **angezeigten Tageswerte** (Haupttimer, ▮▮). Nach **Enter** oder beim Verlassen des Felds wird neu geladen; **Heute** setzt auf den aktuellen Tag und aktualisiert sofort. Ist ein **anderer Tag** gewählt, erscheint das Datumsfeld **leicht gelb** hinterlegt. Der **Live-Zähler** (laufende Session) läuft nur, wenn **heute** angezeigt wird; für vergangene Tage sieht man den gespeicherten Stand aus der Datenbank. Manuelles Neuladen über **F5** (bzw. Menü **Ansicht → Neu laden**). Nach **Bearbeiten/Löschen** eines Listeneintrags werden die Zeiten ebenfalls neu berechnet.
 
 **Mini-Modus** (▽/△): Kompakte Always-on-top Ansicht mit Tageszeit, Drag-Support und persistenter Position.
@@ -119,7 +123,7 @@ Steuert die **Ereignisliste** (nur Einträge dieses Tages) und die **angezeigten
 **Zeitmaschine** (Wochenansicht): Zeigt die letzten 7 Tage als Balkendiagramm direkt in der Timer-Kachel. Per Pfeil-Navigation (‹ ›) durch beliebige Wochen scrollen, Titel zeigt die aktuelle Kalenderwoche (KW). Wochenenden werden grau, Feiertage rot markiert (Land und Region konfigurierbar in den Einstellungen). Übertragen-Häkchen pro Tag sowie ein Wochen-Häkchen erlauben, den Übertrag ins Firmensystem direkt in der Wochenansicht abzuhaken.
 
 **Ereignisliste & Bearbeitung**  
-Die Liste zeigt die Sessions des im Datumsfeld gewählten Tages, gruppiert nach Benutzer und Projekt; Dauern werden als **H:MM** dargestellt (`8:05 h`, nicht dezimal). Über eine Einstellung lässt sich die Liste auf eine **chronologische** Darstellung (Projekt je Zeile) umschalten. Ein **Doppelklick** auf eine Session öffnet den Editor (Projekt, Datum, Start-/Stop-Zeit, Notiz, Übertragungsstatus); laufende Sessions sind schreibgeschützt. Für **heute und vergangene Tage** erlaubt der **„+"-Button** die manuelle Nacherfassung eines Start-/Stop-Paares.
+Die Liste zeigt die Sessions des im Datumsfeld gewählten Tages, gruppiert nach Benutzer und Projekt; Dauern werden als **H:MM** dargestellt (`8:05 h`, nicht dezimal). Über eine Einstellung lässt sich die Liste auf eine **chronologische** Darstellung (Projekt je Zeile) umschalten. Ein **Doppelklick** auf eine Session öffnet den Editor (Projekt, Datum, Start-/Stop-Zeit, Notiz, Übertragungsstatus); laufende Sessions sind schreibgeschützt (Startzeit korrigieren über **Sitzung → Laufende Sitzung korrigieren...**). **Rechtsklick** bietet Bearbeiten, Weiter, Übertragen, Zeit nachtragen und Löschen (mit „Rückgängig", `Strg+Z`). Für **heute und vergangene Tage** erfasst **„+ Eintrag"** ein Start-/Stop-Paar nach; Zeitfelder verstehen `930`, `9.30`, Spannen (`9-12:30`) und Dauern (`1h30`).
 
 **Tagesnotizen & Übertragungsstatus**  
 Pro Benutzer, Projekt und Tag kann eine **Notiz** (max. 44 Wörter) erfasst werden, gedacht als Gedächtnisstütze für den **manuellen Übertrag der Zeiten in ein Firmensystem**. Ist der Übertrag erledigt, markiert die Checkbox **„übertragen"** den Projekt-Tag (mit Zeitstempel); der Status erscheint als `✓ übertragen` in der Ereignisliste und in der Wochenansicht. Notizen werden in der Liste lesbar umbrochen.
@@ -140,7 +144,8 @@ Ein erneuter Start der Anwendung (EXE/App unter Windows/Linux) beendet sich und 
 - Ereignisliste umschaltbar (nach Projekt gruppiert ⟷ chronologisch), Dauern als H:MM
 - Session-Bearbeitung per Doppelklick; manuelle Nacherfassung für vergangene Tage
 - Auto-Stop bei Inaktivität (rückdatiert) und Standby-Erkennung (Session endet automatisch, Stop vor dem Standby)
-- **Tastenkürzel**: `Strg+S` Start, `Strg+E` Stop, `Strg+P` Pause, `Strg+M` Mini-Modus, `Strg+←/→` Tag zurück/vor, `Strg+T` Heute, `F5` Neu laden
+- **Tastenkürzel**: `Strg+S` Start, `Strg+E` Stop, `Strg+P` Pause, `Strg+M` Mini-Modus, `Strg+←/→` Tag zurück/vor, `Strg+T` Heute, `Strg+N` Notiz, `Strg+G` übertragen, `Strg+Umschalt+N` Zeit nachtragen, `Strg+Z` Rückgängig, `F5` Neu laden
+- Projektwechsel per Dropdown auch bei laufender Session; Projekte per Rechtsklick umbenennen/zusammenführen/ausblenden
 - **Einstellungen**: Datenbank, Defaults, Dashboard-Port, Theme, Feiertags-Land/-Region, Listen-Darstellung, Pomodoro & Pausen, Idle-Timeout, Sound, Verwaltung (Benutzer/Projekte archivieren), Logdatei
 - Native Menüleiste (Datei/Ansicht/Extras/Hilfe); In-App-Konsole einklappbar mit Zeilen-Limit
 - Persistente Konfiguration (`data/config.json`)
@@ -152,7 +157,7 @@ Ein erneuter Start der Anwendung (EXE/App unter Windows/Linux) beendet sich und 
 - Feiertags-Erkennung in der Wochenansicht (rot markiert, Land/Region konfigurierbar)
 - Wochenend-/Feiertags-Filter für Dashboard-Statistiken (Durchschnitte, Trends)
 - Session-Schutz bei App-Schließen
-- Eingabevalidierung und -normalisierung (Datumsformat TT-MM-JJJJ)
+- Tolerante Eingabe und Normalisierung (Datum `26.5.`/`26.05.2026`, Uhrzeiten `930`/`9.30`, Dauern `1h30`)
 - Log-Rotation (`data/wotiti.log`, 1 MB, 3 Backups)
 
 ### Analysekomponente (Work Time Insights)
@@ -177,6 +182,10 @@ wotiti/
 │   ├── main.py              # Einstiegspunkt (GUI + Dashboard-Start, Logging, IPC)
 │   ├── app.py               # GUI-Implementation (tkinter)
 │   ├── week_view.py         # Wochenansicht (Zeitmaschine) inkl. Übertragen-Workflow
+│   ├── day_list.py          # Tagesliste (Sessions, Notizen, ArbZG-Hinweise)
+│   ├── transfer_view.py     # Übertragen-Ansicht + KI-Buchungstext-Dialog
+│   ├── ai_assist.py         # KI-Anbindung (urllib; Anthropic / OpenAI-kompatibel), Schlüssel-Ablage
+│   ├── settings_dialog.py   # Einstellungen (Reiter)
 │   ├── ui_widgets.py        # Geteilte UI-Bausteine (Tooltip, Projektfarben)
 │   ├── db_helper.py         # Datenbankoperationen (SQLite)
 │   ├── idle_monitor.py      # OS-Idle-Erkennung (Windows user32 / Linux X11)
@@ -198,7 +207,9 @@ wotiti/
 │   ├── test_idle_monitor.py    # Idle-Erkennung
 │   ├── test_stats_calculations.py # Statistik-Funktionen
 │   ├── test_utils_workdays.py  # Arbeitstag-/Feiertagslogik
-│   └── test_week_view.py       # Wochenansicht & Übertragen-Status
+│   ├── test_week_view.py       # Wochenansicht & Übertragen-Status
+│   ├── test_entry_helpers.py   # Eingabe-Parser, Umbenennen, Undo
+│   └── test_transfer_ai_reminders.py # Übertragen, KI, Erinnerungen, Einstellungen
 ├── build.sh                # Linux Build-Skript
 ├── build_windows.ps1       # Windows Build-Skript
 ├── wotiti.spec             # PyInstaller-Spezifikation (von den Build-Skripten genutzt)
@@ -244,12 +255,17 @@ Die Laufzeitkonfiguration wird in `data/config.json` gespeichert (Standardwerte 
 Wichtige Konfigurationsschlüssel:
 
 - `database_path` – aktive Datenbank
-- `default_user`, `default_project` – Standardbenutzer/-projekt
+- `default_user`, `default_project` – Standardbenutzer (Default: Windows-Anmeldename) / -projekt (`""` = zuletzt genutztes, gemerkt in `last_project`)
 - `dashboard_port` – Port des Insights-Dashboards (bei Konflikt werden Folgeports probiert)
 - `theme` – Dashboard-Theme (`Modern` / `Synthwave`)
 - `pomodoro_*` – Pomodoro-/Pausen-Parameter (Arbeits-/Pausenlängen, Auto-Pause, Sound)
 - `pomodoro_sound_local_path` – Sounddatei; `mini_window_position`, `window_geometry` – Fenster-Positionen
-- `idle_timeout_minutes` – Auto-Stop bei Inaktivität (`0` = aus)
+- `idle_timeout_minutes` – Auto-Stop bei Inaktivität (Default 60, `0` = aus)
+- `target_hours` – Sollstunden Mo–So (Soll/Saldo in der Wochenansicht, Erinnerungen)
+- `transfer_round_minutes`, `transfer_round_mode`, `transfer_time_format` – Rundung/Format der Übertragen-Ansicht
+- `remind_no_timer`, `remind_window`, `remind_transfer` – Erinnerungen; `arbzg_hints`, `arbzg_max_daily_hours`, `arbzg_rest_hours` – Arbeitszeitgesetz-Hinweise
+- `backup_dir`, `backup_keep` – Tages-Backup (leer = `<DB-Ordner>/backups`)
+- `ai_enabled`, `ai_provider` (`anthropic`/`openai`), `ai_base_url`, `ai_model`, `ai_api_key` (DPAPI-verschlüsselt; Umgebungsvariable `WOTITI_AI_KEY`/`ANTHROPIC_API_KEY` hat Vorrang) – optionaler KI-Assistent
 - `holiday_country`, `holiday_subdiv` – Land/Region für Feiertags-Erkennung (z. B. `DE` / `NW`)
 - `exclude_weekends_in_averages`, `include_holidays_in_exclusion`, `count_weekend_work` – Wochenend-/Feiertags-Filter für Statistiken
 - `entry_list_chronological` – Ereignisliste chronologisch statt nach Projekt gruppiert

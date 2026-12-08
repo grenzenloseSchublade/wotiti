@@ -8,7 +8,7 @@ die deshalb auf der App bleiben. Die App exponiert dünne Delegates/Properties
 Call-Sites und Tests.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from tkinter import END, VERTICAL, Menu, Scrollbar, Text
 
 from db_helper import (
@@ -19,10 +19,11 @@ from db_helper import (
     fetch_day_events,
     get_daily_meta,
     get_daily_meta_for_range,
+    get_last_stop_on_day,
     set_daily_transferred,
 )
 from ui_widgets import _ToolTip, resolve_project_color
-from utils import fmt_hours_hm
+from utils import arbzg_hints, fmt_hours_hm
 
 # Wochentags-Kürzel für die Kopfzeile (deutsch, Mo=0).
 _WDAY_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
@@ -100,6 +101,7 @@ class DayListView:
         tw.tag_configure("times", lmargin1=24, lmargin2=24)
         tw.tag_configure("note", lmargin1=24, lmargin2=24, foreground="#606060")
         tw.tag_configure("dim", foreground="#808080")
+        tw.tag_configure("warn", foreground="#B00020", spacing1=6)
         tw.tag_configure("hover", background="#ECECEC")
         tw.tag_configure("active_line", background="#D8D8D8")
 
@@ -355,6 +357,11 @@ class DayListView:
                             _emit(segs, full)
                             _note_line(meta["note"])
 
+                    # Passive Arbeitszeitgesetz-Hinweise (projektübergreifend je Nutzer).
+                    hints = self._arbzg_hints(user, user_sessions, view_day)
+                    if hints:
+                        _emit([("Hinweis ArbZG: " + "; ".join(hints), ("warn",))])
+
                     # Notiz/✓-Projekte ohne Zeiten ans Ende der Nutzergruppe.
                     for project in sorted(note_only.get(user, [])):
                         meta = _meta(user, project)
@@ -386,6 +393,28 @@ class DayListView:
                     f"... Anzeige evtl. unvollständig: Ladefenster-Limit ({window_limit} Events) erreicht\n",
                     ("base", "dim"),
                 )
+
+    def _arbzg_hints(self, user: str, user_sessions: list[dict], view_day) -> list[str]:
+        """Hinweise für einen Nutzer/Tag; laufende Session zählt bis jetzt."""
+        app = self.app
+        cfg = app.config
+        if not cfg.get("arbzg_hints", True) or not user_sessions:
+            return []
+        now = datetime.now()
+        intervals = []
+        for s in user_sessions:
+            start, stop = s.get("start_ts"), s.get("stop_ts")
+            if start and stop is None and app.session_active.get((s["user"], s["project"]), False):
+                stop = now
+            if start and stop:
+                intervals.append((start, stop))
+        prev = get_last_stop_on_day(app.db_conn, user, view_day - timedelta(days=1))
+        return arbzg_hints(
+            intervals,
+            prev,
+            max_daily_hours=float(cfg.get("arbzg_max_daily_hours", 10)),
+            rest_hours=float(cfg.get("arbzg_rest_hours", 11)),
+        )
 
     def _event_session(self, event) -> dict | None:
         """Session unter dem Mauszeiger; None auf Kopf-/Notiz-/Leerbereich."""
@@ -427,15 +456,11 @@ class DayListView:
         self.widget.tag_remove("hover", "1.0", END)
 
     def _show_row_context_menu(self, event):
-        """Rechtsklick auf eine Session-Zeile: Menü mit Bearbeiten + ✓-Toggle."""
+        """Rechtsklick: auf einer Session-Zeile Bearbeiten/Weiter/Löschen/✓,
+        auf leerer Fläche „Zeit nachtragen"."""
         session = self._event_session(event)
-        if session is None:
-            return  # Kopf-/Notiz-/Limit-Zeile ohne Session
         tw = self.widget
-        line = int(tw.index(f"@{event.x},{event.y}").split(".")[0])
-        tw.tag_remove("active_line", "1.0", END)
-        tw.tag_add("active_line", *self._full_line(line))
-
+        app = self.app
         menu = Menu(tw, tearoff=0)
         # Tk räumt Menü-Widgets nicht selbst ab — ohne destroy akkumuliert
         # jeder Rechtsklick ein Widget über die gesamte App-Laufzeit.
@@ -443,14 +468,50 @@ class DayListView:
             "<Unmap>",
             lambda _e: (tw.tag_remove("active_line", "1.0", END), menu.after_idle(menu.destroy)),
         )
-        menu.add_command(label="Bearbeiten…", command=lambda s=session: self.app._edit_event(session=s))
-        date_iso = session.get("date_iso")
-        if date_iso:
-            meta = get_daily_meta(self.app.db_conn, session["user"], session["project"], date_iso)
-            label = "Übertragen-Häkchen entfernen" if meta["transferred"] else "Als übertragen markieren"
+        if session is None:
+            # Leere Fläche / Kopfzeile: Nachtragen anbieten (für Projekt der
+            # Kopfzeile, falls dort geklickt wurde, sonst das gewählte).
+            menu.add_command(label="Zeit nachtragen...", accelerator="Strg+Umschalt+N", command=app.add_manual_event)
+        else:
+            line = int(tw.index(f"@{event.x},{event.y}").split(".")[0])
+            tw.tag_remove("active_line", "1.0", END)
+            tw.tag_add("active_line", *self._full_line(line))
+            is_open = session.get("stop_id") is None
+            is_live = is_open and app.session_active.get((session["user"], session["project"]), False)
+            menu.add_command(label="Bearbeiten...", command=lambda s=session: app._edit_event(session=s))
+            if is_live:
+                menu.add_command(label="Startzeit korrigieren / Stoppen um...", command=app._adjust_running_session)
+            elif session["user"] == app._get_name_silent():
+                menu.add_command(
+                    label=f"Weiter: »{session['project']}« jetzt starten",
+                    command=lambda s=session: app._resume_session_from_row(s),
+                )
+            date_iso = session.get("date_iso")
+            if date_iso:
+                meta = get_daily_meta(app.db_conn, session["user"], session["project"], date_iso)
+                label = "Übertragen-Häkchen entfernen" if meta["transferred"] else "Als übertragen markieren"
+                menu.add_command(
+                    label=label,
+                    command=lambda s=session, t=not meta["transferred"]: self._toggle_row_transferred(s, t),
+                )
+                day = datetime.strptime(date_iso, DATE_FORMAT).date()
+                menu.add_command(
+                    label="Übertragen-Ansicht...", accelerator="Strg+U", command=lambda d=day: app.open_transfer_view(d)
+                )
+                if app.config.get("ai_enabled"):
+                    menu.add_command(
+                        label="Buchungstext formulieren (KI)...",
+                        command=lambda p=session["project"], d=day: app.open_ai_dialog(p, d),
+                    )
+            menu.add_separator()
             menu.add_command(
-                label=label,
-                command=lambda s=session, t=not meta["transferred"]: self._toggle_row_transferred(s, t),
+                label="Zeit nachtragen...",
+                command=lambda p=session["project"]: app.add_manual_event(project=p),
+            )
+            menu.add_command(
+                label="Löschen",
+                state="disabled" if is_live else "normal",
+                command=lambda s=session: app._delete_session_with_undo(s),
             )
         try:
             menu.tk_popup(event.x_root, event.y_root)

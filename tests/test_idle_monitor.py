@@ -9,6 +9,8 @@ import os
 import sys
 import types
 
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 import idle_monitor
 
@@ -85,12 +87,21 @@ def test_windows_idle_normal_case(monkeypatch):
     assert idle_monitor._idle_seconds_windows() == 5.0
 
 
-def test_windows_tick_overflow_clamps_to_zero(monkeypatch):
+def test_windows_tick_wraparound_uses_modulo(monkeypatch):
     # Nach dem 32-Bit-Überlauf liegt der aktuelle Tick UNTER dem letzten
-    # Input-Tick → konservativ 0.0 statt riesiger negativer Idle-Zeit.
+    # Input-Tick → Differenz modulo 2^32 ist die echte Idle-Zeit.
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(ctypes, "windll", _fake_windll(4_000_000_000, 100), raising=False)
-    assert idle_monitor._idle_seconds_windows() == 0.0
+    assert idle_monitor._idle_seconds_windows() == pytest.approx((2**32 - 4_000_000_000 + 100) / 1000)
+
+
+def test_windows_signed_tick_after_24_days(monkeypatch):
+    # Regression: ohne restype lieferte ctypes GetTickCount als c_int — ab
+    # ~24,9 Tagen Uptime negativ, die Idle-Erkennung meldete dauerhaft 0.
+    monkeypatch.setattr(sys, "platform", "win32")
+    signed_tick = 2_147_488_648 - 2**32  # = vorzeichenbehaftete Sicht
+    monkeypatch.setattr(ctypes, "windll", _fake_windll(2_147_483_648, signed_tick), raising=False)
+    assert idle_monitor._idle_seconds_windows() == 5.0
 
 
 def test_windows_api_failure_returns_none(monkeypatch):

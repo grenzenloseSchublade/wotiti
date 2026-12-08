@@ -6,6 +6,7 @@ den Listbox-Bereich und wird über den „Woche ›"/„‹ Timer"-Link umgescha
 """
 
 import logging
+import time
 from datetime import datetime, timedelta
 from tkinter import Button, Frame, Label, messagebox
 
@@ -16,7 +17,7 @@ from db_helper import (
     set_daily_transferred_bulk,
 )
 from ui_widgets import WEEK_PROJECT_COLORS, _ToolTip, resolve_project_color
-from utils import is_holiday, round_hours_to_minutes, save_config
+from utils import fmt_hours_hm, is_holiday, round_hours_to_minutes, save_config, target_hours_for
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,19 @@ class WeekView:
             state="disabled",
         )
         self._btn_transfer.pack(side="right", padx=(0, 8))
+        btn_view = Button(
+            nav_frame,
+            text="Übertragen...",
+            command=lambda: self.app.open_transfer_view(),
+            bg="#C0C0C0",
+            fg="#000080",
+            font=("MS Sans Serif", 8),
+            relief="flat",
+            borderwidth=0,
+            cursor="hand2",
+        )
+        btn_view.pack(side="left")
+        _ToolTip(btn_view, "Tagesweise Übersicht zum Abtippen/Kopieren ins Firmensystem (Strg+U)")
         _ToolTip(
             self._btn_transfer,
             "Alle Zeiten dieser Woche als »ins Firmensystem übertragen« markieren bzw. zurücksetzen",
@@ -176,6 +190,22 @@ class WeekView:
         """Scrollt die Wochenansicht 7 Tage Richtung Gegenwart."""
         self.offset = min(self.offset + 7, 0)
         self.refresh()
+
+    def sync_to_date(self, d) -> bool:
+        """Zeigt die ISO-Woche, die ``d`` enthält (Zukunft → aktuelle Woche).
+
+        Hält Wochenansicht und Datumsfeld zusammen: wer im Hauptfenster auf
+        den 26.05. springt, sieht beim Öffnen der Woche KW 22 statt der
+        aktuellen. Rückgabe: True, wenn sich der Offset geändert hat.
+        """
+        today = datetime.now().date()
+        this_monday = today - timedelta(days=today.weekday())
+        target_monday = d - timedelta(days=d.weekday())
+        new_offset = min(0, (target_monday - this_monday).days)
+        if new_offset == self.offset:
+            return False
+        self.offset = new_offset
+        return True
 
     def jump_to_current(self) -> None:
         """Springt direkt zur aktuellen Woche zurück (Klick auf den Titel)."""
@@ -237,6 +267,29 @@ class WeekView:
 
     def _on_week_transfer(self) -> None:
         self._transfer_toggle(list(self._week_items), f"KW {self._week_kw}", confirm_reset=True)
+
+    def _render_balance(self, days, today) -> None:
+        app = self.app
+        soll = 0.0
+        ist = 0.0
+        for iso, by_proj in days:
+            d = datetime.strptime(iso, "%Y-%m-%d").date()
+            if d <= today:
+                soll += target_hours_for(d, app.config)
+                ist += sum(by_proj.values())
+        if soll <= 0:
+            return
+        diff = ist - soll
+        sign = "+" if diff >= 0 else "-"
+        lbl = Label(
+            self._legend_frame,
+            text=f"Soll {fmt_hours_hm(soll).removesuffix(' h')} · Saldo {sign}{fmt_hours_hm(abs(diff))}",
+            bg="#C0C0C0",
+            fg="#008000" if diff >= 0 else "#B00020",
+            font=("MS Sans Serif", 8, "bold"),
+        )
+        lbl.pack(side="right", padx=(8, 0))
+        _ToolTip(lbl, "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0); Ist inkl. laufender Sitzung")
 
     # ------------------------------------------------------------------
     # Projektfarben (persistiert in config['project_colors'])
@@ -338,6 +391,20 @@ class WeekView:
         # H:MM-Zellen entspricht (Firmensystem-Abgleich, ±1-min-Falle).
         # Werte, die auf 0 Minuten runden (<30 s), fallen weg — sie würden
         # ohnehin nur als „0:00" angezeigt und nichts zur Summe beitragen.
+        # Laufende Sitzung (heute) mitzählen — sonst fehlte sie bis zum Stopp
+        # in Balken, Σ und Saldo. Der Live-Anteil ab Mitternacht entspricht der
+        # Timer-Kachel; Stand = letzter Refresh.
+        live_project = app._running_project() if app.timer_running and not app._break_active else None
+        today_iso = datetime.now().date().strftime("%Y-%m-%d")
+        if live_project and (self.all_projects or live_project == project):
+            live_h = max(0.0, time.time() - app._live_segment_start_today()) / 3600
+            days = [
+                (
+                    iso,
+                    {**by_proj, live_project: by_proj.get(live_project, 0.0) + live_h} if iso == today_iso else by_proj,
+                )
+                for iso, by_proj in days
+            ]
         days = [
             (iso, {p: rh for p, h in by_proj.items() if (rh := round_hours_to_minutes(h)) > 0}) for iso, by_proj in days
         ]
@@ -518,3 +585,7 @@ class WeekView:
                 fg="#404040",
                 font=("MS Sans Serif", 8, "bold"),
             ).pack(side="left", padx=(8, 0))
+        # Soll/Saldo (nur Gesamtansicht): Soll zählt bis heute, damit der
+        # Saldo mitten in der Woche nicht künstlich negativ ist.
+        if self.all_projects:
+            self._render_balance(days, today)

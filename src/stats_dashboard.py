@@ -52,6 +52,7 @@ from utils import (
     fmt_hours_hm,
     get_app_database_path,
     get_theme_colors,
+    load_config,
     read_break_events,
     read_database,
     read_parameters,
@@ -1017,6 +1018,12 @@ def update_paths(
         # Bewusst KEIN stiller Beispieldaten-Fallback bei leerer App-DB —
         # Beispieldaten nur über den expliziten Button (sonst hält man
         # Demo-Zahlen für echte).
+        # Die in der App konfigurierte DB laden (Einstellungen → Datenbank) —
+        # früher fest data/app_database.db: wer eine andere DB nutzte, sah im
+        # Dashboard still die Zahlen der falschen Datenbank.
+        cfg_path = str(load_config().get("database_path") or "")
+        if cfg_path and os.path.isfile(cfg_path):
+            return _load_dashboard_data(cfg_path, None, os.path.basename(cfg_path), params_required=False)
         db_path = get_app_database_path(PATH_TO_DATA)
         return _load_dashboard_data(db_path, None, "app_database.db", params_required=False)
 

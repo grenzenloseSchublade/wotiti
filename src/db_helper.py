@@ -63,7 +63,9 @@ def create_connection(db_file: str = DATABASE_PATH) -> sqlite3.Connection | None
         return None
 
 
-def backup_database_daily(conn: sqlite3.Connection | None, db_path: str, keep: int = 7) -> str | None:
+def backup_database_daily(
+    conn: sqlite3.Connection | None, db_path: str, keep: int = 7, backup_dir: str = ""
+) -> str | None:
     """Tägliches DB-Backup mit Rotation — still, ohne UI-Element.
 
     Legt höchstens einmal pro Kalendertag über die sqlite3-Backup-API eine
@@ -72,7 +74,8 @@ def backup_database_daily(conn: sqlite3.Connection | None, db_path: str, keep: i
     Existiert das heutige Backup bereits, passiert nichts (idempotent, z. B.
     bei mehreren App-Starts am selben Tag). Danach werden nur die jüngsten
     ``keep`` Backups DIESER Datenbank behalten, ältere gelöscht — Backups
-    anderer Datenbanken im selben Ordner bleiben unberührt.
+    anderer Datenbanken im selben Ordner bleiben unberührt. ``backup_dir``
+    (Einstellung) ersetzt den Standardordner, z. B. durch ein Netzlaufwerk.
 
     Fehler werden nur geloggt (Rückgabe ``None``): ein fehlgeschlagenes
     Backup darf den App-Start nie verhindern.
@@ -84,7 +87,7 @@ def backup_database_daily(conn: sqlite3.Connection | None, db_path: str, keep: i
     try:
         base_dir = os.path.dirname(os.path.abspath(db_path))
         stem = os.path.splitext(os.path.basename(db_path))[0]
-        backup_dir = os.path.join(base_dir, "backups")
+        backup_dir = backup_dir or os.path.join(base_dir, "backups")
         target = os.path.join(backup_dir, f"{stem}-{datetime.now().strftime('%Y-%m-%d')}.db")
         if not os.path.exists(target):
             os.makedirs(backup_dir, exist_ok=True)
@@ -2029,3 +2032,220 @@ def delete_session(
     except Error as e:
         logger.error("Error deleting session %s: %s", ids, e)
         return False
+
+
+# ---------------------------------------------------------------------------
+# Undo, Projekt-Umbenennung, Notiz-Vorschläge
+# ---------------------------------------------------------------------------
+
+
+def fetch_events_by_ids(conn: sqlite3.Connection | None, ids: list[int]) -> list[dict]:
+    """Liefert die vollständigen Event-Zeilen (für ein späteres Undo) zu ``ids``."""
+    ids = [i for i in ids if i is not None]
+    if not conn or not ids:
+        return []
+    cur = None
+    try:
+        cur = conn.cursor()
+        marks = ",".join("?" * len(ids))
+        cur.execute(
+            f"SELECT id, user_id, project, event_type, timestamp, date FROM events WHERE id IN ({marks})",
+            ids,
+        )
+        cols = ("id", "user_id", "project", "event_type", "timestamp", "date")
+        return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+    except Error as e:
+        logger.error("Error fetching events %s: %s", ids, e)
+        return []
+    finally:
+        if cur is not None:
+            cur.close()
+
+
+def restore_events(conn: sqlite3.Connection | None, rows: list[dict]) -> bool:
+    """Stellt per ``fetch_events_by_ids`` gesicherte Events wieder her (Undo).
+
+    Die Original-IDs werden wiederverwendet — ``AUTOINCREMENT`` vergibt
+    gelöschte IDs nie neu, eine Kollision ist daher ausgeschlossen. Atomar:
+    entweder alle oder keines.
+    """
+    if not conn or not rows:
+        return False
+    try:
+        with conn:
+            conn.executemany(
+                "INSERT INTO events (id, user_id, project, event_type, timestamp, date) "
+                "VALUES (:id, :user_id, :project, :event_type, :timestamp, :date)",
+                rows,
+            )
+        logger.info("Events restored: %s", [r["id"] for r in rows])
+        return True
+    except Error as e:
+        logger.error("Error restoring events: %s", e)
+        return False
+
+
+def _merge_note_text(a: str, b: str) -> str:
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a or a == b:
+        return b
+    if not b:
+        return a
+    return f"{a}\n{b}"
+
+
+def rename_project(conn: sqlite3.Connection | None, old: str, new: str) -> tuple[bool, str]:
+    """Benennt ein Projekt um — inkl. aller Events, Pausen und Tagesnotizen.
+
+    Existiert ``new`` bereits, werden beide Projekte **zusammengeführt**:
+    Events/Pausen wandern zu ``new``; kollidierende Tagesnotizen (gleicher
+    Benutzer + Tag) werden zeilenweise verbunden, der Übertragen-Status
+    bleibt nur gesetzt, wenn beide Seiten übertragen waren. Alles in einer
+    Transaktion. Rückgabe: (ok, "renamed" | "merged" | Fehlertext).
+    """
+    old, new = (old or "").strip(), (new or "").strip()
+    if not conn or not old or not new:
+        return False, "Ungültiger Projektname."
+    if old == new:
+        return True, "renamed"
+    try:
+        with conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM projects WHERE name = ?", (old,))
+            if cur.fetchone() is None:
+                return False, f"Projekt '{old}' existiert nicht."
+            cur.execute("SELECT id FROM projects WHERE name = ?", (new,))
+            merge = cur.fetchone() is not None
+            cur.execute("UPDATE events SET project = ? WHERE project = ?", (new, old))
+            cur.execute("UPDATE break_events SET project = ? WHERE project = ?", (new, old))
+            # Tagesnotizen: Kollisionen (PK user_id+project+date) zuerst mergen.
+            cur.execute(
+                "SELECT o.user_id, o.date, o.note, o.transferred, o.transferred_at, "
+                "n.note, n.transferred, n.transferred_at "
+                "FROM daily_notes o JOIN daily_notes n "
+                "ON n.user_id = o.user_id AND n.date = o.date AND n.project = ? "
+                "WHERE o.project = ?",
+                (new, old),
+            )
+            for uid, date, o_note, o_tr, o_at, n_note, n_tr, n_at in cur.fetchall():
+                both = bool(o_tr) and bool(n_tr)
+                at = max(filter(None, (o_at, n_at)), default=None) if both else None
+                cur.execute(
+                    "UPDATE daily_notes SET note = ?, transferred = ?, transferred_at = ? "
+                    "WHERE user_id = ? AND project = ? AND date = ?",
+                    (_merge_note_text(n_note, o_note), 1 if both else 0, at, uid, new, date),
+                )
+                cur.execute(
+                    "DELETE FROM daily_notes WHERE user_id = ? AND project = ? AND date = ?",
+                    (uid, old, date),
+                )
+            cur.execute("UPDATE daily_notes SET project = ? WHERE project = ?", (new, old))
+            if merge:
+                cur.execute("DELETE FROM projects WHERE name = ?", (old,))
+            else:
+                cur.execute("UPDATE projects SET name = ? WHERE name = ?", (new, old))
+        logger.info("Projekt '%s' %s '%s'.", old, "zusammengeführt mit" if merge else "umbenannt in", new)
+        return True, ("merged" if merge else "renamed")
+    except Error as e:
+        logger.error("Error renaming project '%s' -> '%s': %s", old, new, e)
+        return False, f"Datenbankfehler: {e}"
+
+
+def get_recent_notes(
+    conn: sqlite3.Connection | None, user: str, project: str, limit: int = 8, exclude_date: str | None = None
+) -> list[str]:
+    """Die letzten ``limit`` unterschiedlichen, nicht-leeren Notizen eines Projekts (neueste zuerst)."""
+    if not conn or not user or not project:
+        return []
+    cur = None
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT d.note FROM daily_notes d JOIN users u ON u.id = d.user_id "
+            "WHERE u.name = ? AND d.project = ? AND TRIM(d.note) != '' AND d.date != ? "
+            "ORDER BY d.date DESC",
+            (user, project, exclude_date or ""),
+        )
+        seen: list[str] = []
+        for (note,) in cur.fetchall():
+            if note not in seen:
+                seen.append(note)
+            if len(seen) >= limit:
+                break
+        return seen
+    except Error as e:
+        logger.error("Error reading recent notes (%s/%s): %s", user, project, e)
+        return []
+    finally:
+        if cur is not None:
+            cur.close()
+
+
+def find_overlapping_sessions(
+    sessions: list[dict], start_dt, stop_dt, ignore_ids: set[int] | None = None
+) -> list[dict]:
+    """Filtert gepaarte Sessions, die sich mit [start_dt, stop_dt) überschneiden.
+
+    Offene Enden gelten als unbegrenzt. ``ignore_ids`` = Event-IDs der gerade
+    bearbeiteten Session (sie überschneidet sich nicht mit sich selbst).
+    """
+    ignore_ids = ignore_ids or set()
+    ps = start_dt or datetime.min
+    pe = stop_dt or datetime.max
+    out = []
+    for s in sessions:
+        if s.get("start_id") in ignore_ids or s.get("stop_id") in ignore_ids:
+            continue
+        es = s.get("start_ts") or datetime.min
+        ee = s.get("stop_ts") or datetime.max
+        if ps < ee and es < pe:
+            out.append(s)
+    return out
+
+
+def get_latest_open_start(conn: sqlite3.Connection | None, user: str, project: str) -> tuple[int, datetime] | None:
+    """(event_id, timestamp) des jüngsten Start-Events von (user, project), falls danach kein Stop folgt."""
+    if not conn or not user or not project:
+        return None
+    cur = None
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT e.id, e.event_type, e.timestamp FROM events e JOIN users u ON u.id = e.user_id "
+            "WHERE u.name = ? AND e.project = ? ORDER BY e.timestamp DESC, e.id DESC LIMIT 1",
+            (user, project),
+        )
+        row = cur.fetchone()
+        if row is None or row[1] != "start":
+            return None
+        return row[0], datetime.strptime(row[2], TIMESTAMP_FORMAT)
+    except (Error, ValueError) as e:
+        logger.error("Error reading open start (%s/%s): %s", user, project, e)
+        return None
+    finally:
+        if cur is not None:
+            cur.close()
+
+
+def get_last_stop_on_day(conn: sqlite3.Connection | None, user: str, day) -> datetime | None:
+    """Spätester Stop-Zeitpunkt des Benutzers an ``day`` (alle Projekte) oder None."""
+    if not conn or not user:
+        return None
+    lo = datetime.combine(day, datetime.min.time())
+    hi = lo + timedelta(days=1)
+    cur = None
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT MAX(e.timestamp) FROM events e JOIN users u ON u.id = e.user_id "
+            "WHERE u.name = ? AND e.event_type = 'stop' AND e.timestamp >= ? AND e.timestamp < ?",
+            (user, lo.strftime(TIMESTAMP_FORMAT), hi.strftime(TIMESTAMP_FORMAT)),
+        )
+        row = cur.fetchone()
+        return datetime.strptime(row[0], TIMESTAMP_FORMAT) if row and row[0] else None
+    except (Error, ValueError) as e:
+        logger.error("Error reading last stop (%s/%s): %s", user, day, e)
+        return None
+    finally:
+        if cur is not None:
+            cur.close()
