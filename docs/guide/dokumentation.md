@@ -24,8 +24,8 @@ Jede Session wird mit Benutzer, Projekt, Startzeit, Dauer und Pausen-Intervallen
 
 ### Benutzer und Projekte
 
-- **Mehrbenutzer-Support**: Benutzer über „Benutzer verwalten" anlegen, aktiver Benutzer per Dropdown auswählen
-- **Projektbasierte Kategorisierung**: Projekt-Dropdown mit Autovervollständigung, neue Projekte on-the-fly erstellbar
+- **Auswahllisten statt Freitext**: Benutzer und Projekt werden aus einer Liste gewählt (kein Eintippen). Ein Buchstabe springt zum nächsten Eintrag mit diesem Anfangsbuchstaben (mehrfach drücken = weiter).
+- **Neues Projekt**: Knopf **Neu...** neben dem Projektfeld, Rechtsklick aufs Projektfeld oder **Datei → Neues Projekt...**. **Neuer Benutzer**: Rechtsklick aufs Benutzerfeld oder **Datei → Neuer Benutzer...**. Erlaubt sind Buchstaben, Ziffern, Leerzeichen, `_` und `-`; ein Name, der sich nur in Groß-/Kleinschreibung von einem vorhandenen unterscheidet, wird abgelehnt. Passt der Name zu einem ausgeblendeten Eintrag, bietet WoTITI an, ihn wieder einzublenden.
 - Projekte sind benutzerübergreifend (geteilt)
 - **Projekt wechseln während eine Session läuft**: einfach ein anderes Projekt im Dropdown wählen — die laufende Session wird gestoppt und für das neue Projekt sofort eine neue gestartet. Wechselt man innerhalb von 2 Minuten nach dem Start, wird die eben gestartete Session einfach umgehängt (kein Mini-Eintrag).
 - **Rechtsklick auf das Projektfeld**: Neues Projekt, **Umbenennen** (alle Zeiten, Pausen und Notizen wandern mit; ein bereits existierender Name führt beide Projekte zusammen) und **Ausblenden** (mit „Rückgängig" in der Statusleiste). Umbenennen gibt es auch unter **Extras → Projekt umbenennen...**.
@@ -60,16 +60,32 @@ Kompakte Always-on-Top-Ansicht (`Ctrl+M`):
 - Zeigt nur Timer und Start/Stop/Pause
 - Fensterposition wird persistent gespeichert
 
-### Wochenansicht (Zeitmaschine)
+### Timer-Kachel
 
-Die Timer-Kachel lässt sich auf eine scrollbare 7-Tage-Übersicht umschalten:
+- Untertitel: Status · Projekt. Wird ein anderer Tag angezeigt, steht dort das Datum statt „Leerlauf".
+- Zweite Zeile: **Tag 3:20 h · KW 22:46 h** — alle Projekte des angezeigten Tages bzw. seiner Kalenderwoche, inkl. laufender Sitzung. Die Gesamtzeit des Projekts steht im Tooltip.
 
-- Balkendiagramm der Tagesarbeitszeiten mit stabilen Projektfarben
-- Navigation durch beliebige Wochen per Pfeilen (‹ ›), der Titel zeigt die Kalenderwoche (KW)
-- Wochenenden grau, Feiertage rot markiert (Land/Region konfigurierbar in den Einstellungen)
-- Die laufende Sitzung zählt bereits mit (Stand: letzte Aktualisierung)
-- **Soll / Saldo** rechts in der Legende: Soll bis heute laut „Sollzeit Mo–So" (Einstellungen › Erfassung, Feiertage = 0), Saldo grün/rot
-- **Übertragen...** öffnet die Übertragen-Ansicht
+### Wochenansicht und Monatsübersicht
+
+**Woche ›** (in der Timer-Kachel) bzw. **Ansicht → Wochenansicht / Monatsübersicht** blendet statt der Tagesliste eine Übersicht ein; **‹ Tag** schaltet zurück. Oben rechts wechselt **Woche | Monat**.
+
+Woche (ISO-KW, Mo–So):
+
+- Balkendiagramm der Tagesarbeitszeiten mit stabilen Projektfarben; Wochenenden grau, Feiertage rot (Land/Region in den Einstellungen)
+- ‹ › blättert wochenweise und nimmt das Datumsfeld mit (gleicher Wochentag, höchstens heute); Klick auf den Titel springt zur aktuellen Woche
+- **Klick auf einen Tag** öffnet die Übertragen-Ansicht für diesen Tag; ✓ zeigt „übertragen"
+- **Klick auf ein Projekt in der Legende** filtert die Woche auf dieses Projekt (Titel „KW 25 · Projekt"), erneuter Klick zeigt wieder alle
+- **✓ Woche** hakt alle sichtbaren Einträge der Woche als übertragen ab
+- Unten: **Σ · Soll · Saldo**. Soll laut „Sollzeit Mo–So" (Feiertage = 0); der heutige Tag zählt erst nach Ende des Erinnerungs-Zeitfensters (Standard 18:00) oder sobald das Tagessoll erreicht ist — so ist der Saldo nicht den ganzen Tag rot
+- Die laufende Sitzung zählt mit
+
+Monat (Kalender, eine Zeile je KW):
+
+- Jede Zelle: Tagessumme, ✓ wenn alles übertragen, rot **fehlt** für vergangene Arbeitstage ohne Eintrag (nicht bei Feiertagen)
+- Rechte Spalte: Summe und Saldo der KW (nur Tage dieses Monats); Klick darauf öffnet die Woche
+- Klick auf einen Tag öffnet die Übertragen-Ansicht
+- Unten: **Monat: Ist · Soll · Saldo**, optional **Gleitzeit** (laufender Saldo seit Stichtag), Projektsummen und Anzahl offener Übertragungen
+- **Gleitzeit** einrichten unter Einstellungen › Erfassung: „Gleitzeit ab" (Datum) und „Anfangssaldo (h)", z. B. `-2,5` oder `7:30`. Leer = aus. Gerechnet wird tageweise (Ist − Soll), daher ohne Fehler an Monatsgrenzen.
 
 ### Übertragen ins Firmensystem (Strg+U)
 
@@ -84,11 +100,24 @@ Die Übertragen-Ansicht zeigt **einen Tag, eine Zeile je Projekt** — so, wie d
 
 Aus Stichpunkten („Login-Bug; Review PR 42") wird ein knapper, sachlicher Buchungstext. Einschalten unter Einstellungen › Übertragen & KI.
 
-- **Anbieter**: Anthropic (Claude, Standardmodell `claude-haiku-5-5` — günstig und schnell) oder **OpenAI-kompatibel / lokal** (Ollama `http://localhost:11434/v1`, LM Studio `http://localhost:1234/v1` — ohne Schlüssel, Daten bleiben auf dem Rechner).
+- **Anbieter** (Adresse und Modell werden passend vorbelegt, das Modellfeld bietet Vorschläge und erlaubt eigene Namen):
+  - **Anthropic (Claude)** — Standard `claude-haiku-5-5` (günstig, schnell); größer: `claude-sonnet-5-5`, `claude-opus-5-5`
+  - **OpenAI (GPT)** — Standard `gpt-6-luna`; größer: `gpt-6.2-sol`
+  - **Andere (OpenAI-kompatibel)** — eigene Adresse, z. B. Mistral `https://api.mistral.ai/v1`, Google Gemini `https://generativelanguage.googleapis.com/v1beta/openai`, OpenRouter `https://openrouter.ai/api/v1`. Azure OpenAI wird nicht unterstützt.
+  - **Lokal (Ollama / LM Studio)** — `http://localhost:11434/v1` bzw. `http://localhost:1234/v1`, ohne Schlüssel, Daten bleiben auf dem Rechner
 - **Was gesendet wird**: nur Stichpunkte und Projektname (Dauer optional). Keine Namen, keine Uhrzeiten. Der Dialog zeigt den exakten Text **vor** dem Senden; nichts geht ohne Klick auf „Senden" raus.
 - **Ergebnis**: bearbeitbar, dann „Als Notiz übernehmen" (Strg+Z stellt die Stichpunkte wieder her) oder „Kopieren".
-- **API-Schlüssel**: wird nie im Klartext gespeichert. Unter Windows verschlüsselt WoTITI ihn mit DPAPI, gebunden an das Windows-Benutzerkonto — eine kopierte `config.json` ist auf einem anderen Konto/Rechner wertlos. Alternativ Umgebungsvariable `WOTITI_AI_KEY` bzw. `ANTHROPIC_API_KEY` (hat Vorrang). Der Schlüssel steht nie im Programm/der EXE.
+- **API-Schlüssel**: wird nie im Klartext gespeichert. Unter Windows verschlüsselt WoTITI ihn mit DPAPI, gebunden an das Windows-Benutzerkonto — eine kopierte `config.json` ist auf einem anderen Konto/Rechner wertlos. Alternativ Umgebungsvariable `WOTITI_AI_KEY` (immer) bzw. `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` für den jeweiligen Anbieter (hat Vorrang). Der Schlüssel steht nie im Programm/der EXE.
 - Erreichbar auch über Extras › „Buchungstext formulieren (KI)..." und den Rechtsklick in der Tagesliste.
+
+### Wochenprognose
+
+**Extras → Wochenprognose...** schätzt die aktuelle und die nächste Woche:
+
+- Prognose je Wochentag = **Median der letzten 8 abgeschlossenen Wochen**. Feiertage und Arbeitstage mit 0 h (Urlaub/Krankheit) zählen nicht mit; bei weniger als 3 Werten gilt die Sollzeit („zu wenig Daten").
+- Je Tag: Ist (vergangene Tage der laufenden Woche), Prognose, Soll; darunter die erwarteten Stunden der wichtigsten Projekte.
+- Unten: **Ist bisher · erwartet · Soll · Saldo erwartet** für die Woche.
+- **Wochenplan (KI)...** (nur mit aktivem KI-Assistenten) schlägt einen kurzen Wochenplan vor. Gesendet werden nur aggregierte Stunden je Projekt und Soll; die Stichpunkte der letzten 2 Wochen nur, wenn das Häkchen gesetzt ist (Standard: aus). Vorschau vor dem Senden, Ergebnis nur zum Kopieren.
 
 ### Erinnerungen und Hinweise
 
@@ -98,7 +127,7 @@ Aus Stichpunkten („Login-Bug; Review PR 42") wird ein knapper, sachlicher Buch
 
 ### Tagesnotizen und Übertragen-Status
 
-Pro Benutzer, Projekt und Tag kann eine **Notiz** (max. 44 Wörter) erfasst werden – als Gedächtnisstütze für den manuellen Übertrag der Zeiten in ein Firmensystem. Das Notizfeld wächst mit dem Inhalt (bis zur Einstellung „Notizfeld max. Zeilen"); ab 35 Wörtern erscheint ein Wortzähler, über 44 Wörter wird er rot und die Kürzung beim Speichern in der Statusleiste gemeldet. `Enter` speichert, `Esc` verwirft die Änderung, `Shift+Enter` fügt einen Zeilenumbruch ein. **Rechtsklick** bietet Kopieren/Einfügen und **frühere Notizen** desselben Projekts zum Übernehmen. Ist der Übertrag erledigt, markiert die Checkbox **„übertragen"** den Projekt-Tag (mit Zeitstempel); der Status erscheint als `✓ übertragen` in der Ereignisliste und in der Wochenansicht. Dort lassen sich Tage einzeln per Tages-Häkchen oder gesammelt per Wochen-Häkchen abhaken.
+Pro Benutzer, Projekt und Tag kann eine **Notiz** (max. 44 Wörter) erfasst werden – als Gedächtnisstütze für den manuellen Übertrag der Zeiten in ein Firmensystem. Das Notizfeld wächst mit dem Inhalt (bis zur Einstellung „Notizfeld max. Zeilen"); ab 35 Wörtern erscheint ein Wortzähler, über 44 Wörter wird er rot und die Kürzung beim Speichern in der Statusleiste gemeldet. `Enter` speichert, `Esc` verwirft die Änderung, `Shift+Enter` fügt einen Zeilenumbruch ein. **Rechtsklick** bietet Kopieren/Einfügen und **frühere Notizen** desselben Projekts zum Übernehmen. Ist der Übertrag erledigt, markiert die Checkbox **„übertragen"** den Projekt-Tag (mit Zeitstempel); der Status erscheint als `✓ übertragen` in der Ereignisliste, in der Wochen- und Monatsansicht. Tageweise abhaken geht in der Übertragen-Ansicht (Klick auf den Tag), wochenweise mit **✓ Woche**.
 
 ### Tastenkürzel
 
@@ -130,9 +159,9 @@ Zwei integrierte Themes, umschaltbar in Einstellungen → Appearance:
 
 ### Menüleiste und Verwaltung (v2.2.0)
 
-Selten genutzte Aktionen liegen in der Menüleiste: **Datei** (Datenbank laden, Beenden), **Ansicht** (Wochen-/Timer-Ansicht, Mini-Modus, Neu laden F5), **Extras** (Auswertung, Einstellungen), **Hilfe** (Über). Sichtbare Buttons sind nur Start/Pause/Stop/Mini.
+Selten genutzte Aktionen liegen in der Menüleiste: **Datei** (Neues Projekt, Neuer Benutzer, Datenbank laden, Beenden), **Ansicht** (Wochenansicht, Monatsübersicht, Tagesliste, Mini-Modus, Neu laden F5), **Extras** (Auswertung, Buchungstext (KI), Wochenprognose, Einstellungen), **Hilfe** (Über). Sichtbare Buttons sind nur Start/Pause/Stop/Mini.
 
-In **Einstellungen → Verwaltung** lassen sich Benutzer und Projekte **ausblenden (archivieren)** und wieder einblenden: Archivierte Einträge verschwinden aus den Auswahl-Listen, ihre Daten (Zeiten, Notizen, Statistik) bleiben vollständig erhalten. Neue Benutzer/Projekte werden weiterhin direkt über die Comboboxen im Hauptfenster angelegt.
+In **Einstellungen → Verwaltung** lassen sich Benutzer und Projekte **ausblenden (archivieren)** und wieder einblenden: Archivierte Einträge verschwinden aus den Auswahl-Listen, ihre Daten (Zeiten, Notizen, Statistik) bleiben vollständig erhalten. Neue Benutzer/Projekte entstehen über **Neu...**, den Rechtsklick auf die Felder oder das Datei-Menü.
 
 Bei **Rechner-Standby** (z. B. übers Wochenende) wird eine laufende Session automatisch beendet — der Stop wird auf den Zeitpunkt vor dem Standby **rückdatiert**, ebenso beim Inaktivitäts-Auto-Stop (konfigurierbare Schwelle, Standard 60 min; kurze Pausen zählen weiter als Arbeitszeit).
 
@@ -142,7 +171,7 @@ Erreichbar über Extras › Einstellungen. Fünf Reiter:
 
 | Reiter | Inhalt | Standard |
 |--------|--------|----------|
-| **Erfassung** | Standard-Benutzer, Standard-Projekt, Auto-Stop nach Inaktivität, Sollzeit Mo–So, Erinnerungen, ArbZG-Hinweise, „Mit Windows starten" | Windows-Anmeldename · zuletzt genutztes Projekt · 60 min · 8 h Mo–Fr · an |
+| **Erfassung** | Standard-Benutzer, Standard-Projekt, Auto-Stop nach Inaktivität, Sollzeit Mo–So, Gleitzeit ab + Anfangssaldo, Erinnerungen, ArbZG-Hinweise, „Mit Windows starten" | Windows-Anmeldename · zuletzt genutztes Projekt · 60 min · 8 h Mo–Fr · an |
 | **Anzeige** | Einträge chronologisch, Notizfeld max. Zeilen, Feiertags-Land/Bundesland, „Durchschnitte nur über Arbeitstage" (+ „Feiertage ebenfalls ausnehmen"), Dashboard-Port und -Farbschema | gruppiert · 4 · DE/NW · an · 8052 · Modern |
 | **Pomodoro** | Aktiv, Längen, „Lange Pause alle N Pomodoros", Auto-Fortsetzen, Sound (ausgegraut, solange Pomodoro aus ist) | aus |
 | **Übertragen & KI** | Rundung + Modus, Zeitformat, KI-Assistent (Anbieter, Modell, Adresse, Schlüssel, „Verbindung testen") | keine Rundung · 1:30 · KI aus |

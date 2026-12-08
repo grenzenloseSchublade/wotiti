@@ -190,7 +190,7 @@ class WeekView:
         self.frame.bind("<Configure>", self._on_configure, add="+")
 
     # ------------------------------------------------------------------
-    # Kompatibilität (App-Property _week_all_projects)
+    # Filterzustand
     # ------------------------------------------------------------------
     @property
     def all_projects(self) -> bool:

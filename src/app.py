@@ -1328,7 +1328,7 @@ class App:
         file_menu.add_command(label="Neues Projekt...", command=self._add_project_dialog)
         file_menu.add_command(label="Neuer Benutzer...", command=self._add_user_dialog)
         file_menu.add_separator()
-        file_menu.add_command(label="Datenbank laden…", command=self._menu_load_database)
+        file_menu.add_command(label="Datenbank laden...", command=self._menu_load_database)
         file_menu.add_separator()
         file_menu.add_command(label="Beenden", command=self._on_closing)
         menubar.add_cascade(label="Datei", menu=file_menu)
@@ -1370,7 +1370,7 @@ class App:
         extras_menu.add_command(label="Buchungstext formulieren (KI)...", command=lambda: self.open_ai_dialog())
         self._ai_menu_index = 2
         extras_menu.add_command(label="Wochenprognose...", command=self.open_forecast_view)
-        extras_menu.add_command(label="Einstellungen…", command=self.open_settings)
+        extras_menu.add_command(label="Einstellungen...", command=self.open_settings)
         menubar.add_cascade(label="Extras", menu=extras_menu)
         # Referenz für open_stats_dashboard: Eintrag während des Lazy-Starts
         # deaktivieren (Index 0 = "Auswertung (Dashboard)").
@@ -1562,7 +1562,11 @@ class App:
         _ToolTip(self._mini_restore_btn, "Zurück zum Hauptfenster (Strg+M)")
 
         self._mini_timer_label = Label(
-            self._mini_frame, text="00:00:00", bg="#C0C0C0", fg="red", font=("MS Sans Serif", 18, "bold")
+            self._mini_frame,
+            text="00:00:00",
+            bg="#C0C0C0",
+            fg=self.timer_time_label.cget("fg"),
+            font=("MS Sans Serif", 18, "bold"),
         )
         self._mini_timer_label.grid(row=1, column=0, padx=4, pady=2, sticky="w")
 
@@ -1735,9 +1739,6 @@ class App:
         # Timer-Kachel sofort auf das neue Projekt ziehen — sonst zeigte sie
         # im Leerlauf weiter Dauer/Σ/Untertitel des vorherigen Projekts.
         self._refresh_duration_display()
-        # In der Einzelprojekt-Wochenansicht das gewählte Projekt sofort zeigen.
-        if self._week_view_active and not self._week_all_projects:
-            self._refresh_week_view()
 
     def _running_project(self) -> str | None:
         """Projekt der laufenden Session des aktuellen Benutzers (aus session_active).
@@ -2240,6 +2241,9 @@ class App:
         labels = {"idle": "Leerlauf", "running": "Läuft", "break": "Pause"}
         fg = colors.get(state, "red")
         self.timer_time_label.config(fg=fg)
+        mini_label = getattr(self, "_mini_timer_label", None)
+        if mini_label is not None:
+            mini_label.config(fg=fg)
         self._timer_state_text = labels.get(state, "")
         # Wenn keine Session aktiv ist, zeigt der Untertitel direkt den Status.
         if state != "running":
@@ -3281,11 +3285,6 @@ class App:
     def _week_view_active(self) -> bool:
         week_view = getattr(self, "week_view", None)
         return bool(week_view and week_view.active)
-
-    @property
-    def _week_all_projects(self) -> bool:
-        week_view = getattr(self, "week_view", None)
-        return week_view.all_projects if week_view else True
 
     def _show_week_view(self, mode: str = "week") -> None:
         """Wochen-Kachel über der Tagesliste zeigen (``mode``: "week"/"month")."""

@@ -577,6 +577,9 @@ def test_pomodoro_break_display_keeps_running(app_instance):
     """Während einer Pomodoro-Pause zählt die Timer-Anzeige weiter (Pause = Arbeitszeit)."""
     import time as _time
 
+    now = datetime.now()
+    if now.hour * 3600 + now.minute * 60 < 11 * 60:
+        pytest.skip("Randzeit: Sitzung »seit 10 min« würde über Mitternacht reichen")
     _start_test_session(app_instance, name="pomo_disp")
     app_instance.pomodoro_enabled = True
     # Vor-Pausen-Zeit simulieren: Session läuft "seit 10 min".

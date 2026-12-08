@@ -375,6 +375,9 @@ def test_notify_keeps_pending_undo(app):
 def test_week_view_includes_live_session_and_balance(app):
     from tkinter import Label
 
+    now = datetime.now()
+    if now.hour * 3600 + now.minute * 60 < 2 * 3600 + 120:
+        pytest.skip("Randzeit: Sitzung »seit 2 h« würde über Mitternacht reichen")
     app.name_entry.set("live_user")
     app.project_entry.set("Live")
     app.start_session()

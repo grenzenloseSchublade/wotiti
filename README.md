@@ -26,9 +26,10 @@ WoTiTi ist eine lokal ausführbare Desktop-Anwendung zur Erfassung von Arbeitsze
 - Pomodoro-Unterstützung mit konfigurierbaren Arbeits- und Pausenintervallen
 - Auto-Stop bei Inaktivität (rückdatiert, konfigurierbares Idle-Timeout) und bei **Rechner-Standby** (Session endet automatisch zum Zeitpunkt vor dem Standby)
 - Mini-Modus als separates Always-on-top Fenster mit persistenter Position
-- Zeitmaschine: scrollbare 7-Tage-Wochenansicht mit Balkendiagramm, KW-Anzeige, **Soll/Saldo** und Tages-/Wochen-Übertragen-Häkchen
+- Wochenansicht (ISO-KW) mit Balkendiagramm, Projektfilter per Klick, **Soll/Saldo**; **Monatsübersicht** als Kalender mit Tagessummen, fehlenden Arbeitstagen, KW-Summen und optionalem **Gleitzeit-Saldo**
+- **Wochenprognose** (Median der letzten 8 Wochen) mit optionalem KI-Wochenplan
 - **Übertragen-Ansicht** (`Strg+U`): ein Tag, eine Zeile je Projekt, optional gerundet, Zeile/Tag kopieren, abhaken
-- Optionaler **KI-Assistent**: Stichpunkte → Buchungstext (Claude oder lokales Modell via Ollama/LM Studio; Vorschau vor dem Senden, Schlüssel DPAPI-verschlüsselt)
+- Optionaler **KI-Assistent**: Stichpunkte → Buchungstext (Claude, GPT, andere OpenAI-kompatible Dienste oder lokal via Ollama/LM Studio; Vorschau vor dem Senden, Schlüssel DPAPI-verschlüsselt)
 - Sanfte **Erinnerungen** (kein Timer läuft / offene Übertragungen) und passive **Arbeitszeitgesetz-Hinweise**
 - Projekt-Schnellwahl `Strg+1…9`, Autostart mit Windows, konfigurierbarer Backup-Ordner
 - Native Menüleiste (Datei/Ansicht/Extras/Hilfe); sichtbare Buttons nur Start/Pause/Stop/Mini
@@ -120,7 +121,7 @@ Steuert die **Ereignisliste** (nur Einträge dieses Tages) und die **angezeigten
 
 **Mini-Modus** (▽/△): Kompakte Always-on-top Ansicht mit Tageszeit, Drag-Support und persistenter Position.
 
-**Zeitmaschine** (Wochenansicht): Zeigt die letzten 7 Tage als Balkendiagramm direkt in der Timer-Kachel. Per Pfeil-Navigation (‹ ›) durch beliebige Wochen scrollen, Titel zeigt die aktuelle Kalenderwoche (KW). Wochenenden werden grau, Feiertage rot markiert (Land und Region konfigurierbar in den Einstellungen). Übertragen-Häkchen pro Tag sowie ein Wochen-Häkchen erlauben, den Übertrag ins Firmensystem direkt in der Wochenansicht abzuhaken.
+**Wochen- und Monatsansicht**: „Woche ›" in der Timer-Kachel blendet statt der Tagesliste die Kalenderwoche (Mo–So) als Balkendiagramm ein; „Woche | Monat" schaltet auf einen Monatskalender um. Klick auf einen Tag öffnet die Übertragen-Ansicht, Klick auf ein Projekt in der Legende filtert die Woche. Wochenenden grau, Feiertage rot (Land/Region konfigurierbar). Die Monatsübersicht zeigt Tagessummen, fehlende Arbeitstage, KW-Summen, Monats-Soll/Saldo und optional den laufenden Gleitzeit-Saldo.
 
 **Ereignisliste & Bearbeitung**  
 Die Liste zeigt die Sessions des im Datumsfeld gewählten Tages, gruppiert nach Benutzer und Projekt; Dauern werden als **H:MM** dargestellt (`8:05 h`, nicht dezimal). Über eine Einstellung lässt sich die Liste auf eine **chronologische** Darstellung (Projekt je Zeile) umschalten. Ein **Doppelklick** auf eine Session öffnet den Editor (Projekt, Datum, Start-/Stop-Zeit, Notiz, Übertragungsstatus); laufende Sessions sind schreibgeschützt (Startzeit korrigieren über **Sitzung → Laufende Sitzung korrigieren...**). **Rechtsklick** bietet Bearbeiten, Weiter, Übertragen, Zeit nachtragen und Löschen (mit „Rückgängig", `Strg+Z`). Für **heute und vergangene Tage** erfasst **„+ Eintrag"** ein Start-/Stop-Paar nach; Zeitfelder verstehen `930`, `9.30`, Spannen (`9-12:30`) und Dauern (`1h30`).
@@ -129,7 +130,7 @@ Die Liste zeigt die Sessions des im Datumsfeld gewählten Tages, gruppiert nach 
 Pro Benutzer, Projekt und Tag kann eine **Notiz** (max. 44 Wörter) erfasst werden, gedacht als Gedächtnisstütze für den **manuellen Übertrag der Zeiten in ein Firmensystem**. Ist der Übertrag erledigt, markiert die Checkbox **„übertragen"** den Projekt-Tag (mit Zeitstempel); der Status erscheint als `✓ übertragen` in der Ereignisliste und in der Wochenansicht. Notizen werden in der Liste lesbar umbrochen.
 
 **Auto-Stop bei Inaktivität & Standby**  
-Bleibt das System länger als das konfigurierte Idle-Timeout (Standard 120 min, `0` = aus) ohne Eingabe, wird eine laufende Session automatisch gestoppt — der Stop wird dabei auf den **Beginn der Inaktivität rückdatiert** (Idle-Zeit zählt nicht als Arbeitszeit; kurze Pausen unterhalb der Schwelle bleiben Arbeitszeit). Geht der Rechner in **Standby/Ruhezustand** (z. B. übers Wochenende), erkennt das die App beim Aufwachen und stoppt die Session rückdatiert auf den Zeitpunkt vor dem Standby.
+Bleibt das System länger als das konfigurierte Idle-Timeout (Standard 60 min, `0` = aus) ohne Eingabe, wird eine laufende Session automatisch gestoppt — der Stop wird dabei auf den **Beginn der Inaktivität rückdatiert** (Idle-Zeit zählt nicht als Arbeitszeit; kurze Pausen unterhalb der Schwelle bleiben Arbeitszeit). Geht der Rechner in **Standby/Ruhezustand** (z. B. übers Wochenende), erkennt das die App beim Aufwachen und stoppt die Session rückdatiert auf den Zeitpunkt vor dem Standby.
 
 **Ein Fenster (Single-Instance)**  
 Ein erneuter Start der Anwendung (EXE/App unter Windows/Linux) beendet sich und holt stattdessen das **laufende WoTITI-Hauptfenster** (bzw. den **Mini-Modus**, falls aktiv) in den Vordergrund. Das betrifft **nicht** den Browser oder das Auswertungs-Dashboard. Zum Testen mehrerer Instanzen kann in `data/config.json` `single_instance` auf `false` gesetzt werden (optional auch `single_instance_port` für den reinen IPC-Port).
@@ -153,7 +154,7 @@ Ein erneuter Start der Anwendung (EXE/App unter Windows/Linux) beendet sich und 
 - Separate Break-Tabellenlogik für manuelle und Pomodoro-Pausen
 - Automatische Bereinigung verwaister Sessions und Pausen nach unsauberem Beenden
 - Echtzeit-Timer-Anzeige (Tageszeit bezogen auf gewähltes Datum, Σ gesamt, ▮▮ Pausen am gewählten Tag)
-- Zeitmaschine: 7-Tage-Balkendiagramm mit Wochennavigation (‹ ›), KW-Anzeige und Tages-/Wochen-Übertragen-Häkchen
+- Wochenansicht: Balkendiagramm Mo–So mit Wochennavigation (‹ ›), Projektfilter und Wochen-Übertragen-Häkchen; Monatsübersicht als Kalender
 - Feiertags-Erkennung in der Wochenansicht (rot markiert, Land/Region konfigurierbar)
 - Wochenend-/Feiertags-Filter für Dashboard-Statistiken (Durchschnitte, Trends)
 - Session-Schutz bei App-Schließen
@@ -181,10 +182,13 @@ wotiti/
 ├── src/
 │   ├── main.py              # Einstiegspunkt (GUI + Dashboard-Start, Logging, IPC)
 │   ├── app.py               # GUI-Implementation (tkinter)
-│   ├── week_view.py         # Wochenansicht (Zeitmaschine) inkl. Übertragen-Workflow
+│   ├── week_view.py         # Wochenansicht inkl. Übertragen-Workflow
+│   ├── month_view.py        # Monatsübersicht + Gleitzeit-Berechnung
+│   ├── forecast.py          # Wochenprognose (Median je Wochentag)
+│   ├── forecast_view.py     # Prognose-Dialog + KI-Wochenplan
 │   ├── day_list.py          # Tagesliste (Sessions, Notizen, ArbZG-Hinweise)
 │   ├── transfer_view.py     # Übertragen-Ansicht + KI-Buchungstext-Dialog
-│   ├── ai_assist.py         # KI-Anbindung (urllib; Anthropic / OpenAI-kompatibel), Schlüssel-Ablage
+│   ├── ai_assist.py         # KI-Anbindung (urllib; Anthropic / OpenAI / kompatibel / lokal), Schlüssel-Ablage
 │   ├── settings_dialog.py   # Einstellungen (Reiter)
 │   ├── ui_widgets.py        # Geteilte UI-Bausteine (Tooltip, Projektfarben)
 │   ├── db_helper.py         # Datenbankoperationen (SQLite)
@@ -209,7 +213,10 @@ wotiti/
 │   ├── test_utils_workdays.py  # Arbeitstag-/Feiertagslogik
 │   ├── test_week_view.py       # Wochenansicht & Übertragen-Status
 │   ├── test_entry_helpers.py   # Eingabe-Parser, Umbenennen, Undo
-│   └── test_transfer_ai_reminders.py # Übertragen, KI, Erinnerungen, Einstellungen
+│   ├── test_transfer_ai_reminders.py # Übertragen, KI, Erinnerungen, Einstellungen
+│   ├── test_ai_providers.py    # KI-Anbieter, Migration, Requests
+│   ├── test_forecast.py        # Wochenprognose
+│   └── test_month_view.py      # Monatsübersicht, Gleitzeit, Timer-Kachel
 ├── build.sh                # Linux Build-Skript
 ├── build_windows.ps1       # Windows Build-Skript
 ├── wotiti.spec             # PyInstaller-Spezifikation (von den Build-Skripten genutzt)
@@ -265,7 +272,8 @@ Wichtige Konfigurationsschlüssel:
 - `transfer_round_minutes`, `transfer_round_mode`, `transfer_time_format` – Rundung/Format der Übertragen-Ansicht
 - `remind_no_timer`, `remind_window`, `remind_transfer` – Erinnerungen; `arbzg_hints`, `arbzg_max_daily_hours`, `arbzg_rest_hours` – Arbeitszeitgesetz-Hinweise
 - `backup_dir`, `backup_keep` – Tages-Backup (leer = `<DB-Ordner>/backups`)
-- `ai_enabled`, `ai_provider` (`anthropic`/`openai`), `ai_base_url`, `ai_model`, `ai_api_key` (DPAPI-verschlüsselt; Umgebungsvariable `WOTITI_AI_KEY`/`ANTHROPIC_API_KEY` hat Vorrang) – optionaler KI-Assistent
+- `ai_enabled`, `ai_provider` (`anthropic`/`openai`/`compatible`/`local`), `ai_base_url`, `ai_model`, `ai_api_key` (DPAPI-verschlüsselt; Umgebungsvariable `WOTITI_AI_KEY` bzw. `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` hat Vorrang) – optionaler KI-Assistent
+- `balance_start_date`, `balance_start_hours` – Gleitzeit-Saldo ab Stichtag (leer = aus)
 - `holiday_country`, `holiday_subdiv` – Land/Region für Feiertags-Erkennung (z. B. `DE` / `NW`)
 - `exclude_weekends_in_averages`, `include_holidays_in_exclusion`, `count_weekend_work` – Wochenend-/Feiertags-Filter für Statistiken
 - `entry_list_chronological` – Ereignisliste chronologisch statt nach Projekt gruppiert
