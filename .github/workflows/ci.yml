@@ -18,6 +18,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Ein hängender GUI-Test lief einmal bis zum 6-h-Limit (Run 36411010362).
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +54,7 @@ jobs:
   # gescoped — NICHT global ausweiten, app.py & Co. sind (noch) nicht typclean.
   typecheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: true
     steps:
       - name: Checkout

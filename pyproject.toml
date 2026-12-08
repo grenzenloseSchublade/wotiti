@@ -1,6 +1,6 @@
 [project]
 name = "wotiti"
-version = "2.5.1"
+version = "2.6.0"
 description = "Small UI to track worktime"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -45,6 +45,9 @@ sources = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# Hängt ein Test (z. B. ein Dialog wartet unter Xvfb), nach 5 min alle
+# Thread-Tracebacks ausgeben, statt still bis zum CI-Limit zu laufen.
+faulthandler_timeout = 300
 
 [tool.ruff]
 target-version = "py310"
