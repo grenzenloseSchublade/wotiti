@@ -168,6 +168,10 @@ DEFAULT_CONFIG = {
     "arbzg_hints": True,
     "arbzg_max_daily_hours": 10,
     "arbzg_rest_hours": 11,
+    # Gleitzeit-Saldo in der Monatsübersicht: ab diesem Tag (ISO, "" = aus)
+    # mit diesem Anfangssaldo (Stunden, darf negativ sein).
+    "balance_start_date": "",
+    "balance_start_hours": 0.0,
     # KI-Assistent (optional, opt-in). Schlüssel liegt verschlüsselt (Windows
     # DPAPI, an das Benutzerkonto gebunden) in ``ai_api_key``.
     "ai_enabled": False,
@@ -333,6 +337,9 @@ def _validate_config(cfg: dict) -> dict:
     if out.get("transfer_time_format") not in ("hm", "decimal"):
         out["transfer_time_format"] = "hm"
     out["target_hours"] = _coerce_target_hours(out.get("target_hours"))
+    out["balance_start_date"], out["balance_start_hours"] = _coerce_balance_start(
+        out.get("balance_start_date"), out.get("balance_start_hours")
+    )
     # database_path ist load-bearing: ein present-but-corrupt Wert (None, "",
     # Nicht-String) würde bis in den DB-Zugriff durchschlagen. Auf nicht-leeren
     # String prüfen, sonst auf den Default zurückfallen.
@@ -356,6 +363,26 @@ def _validate_config(cfg: dict) -> dict:
         if not isinstance(out.get(key), bool):
             out[key] = bool(DEFAULT_CONFIG[key])
     return out
+
+
+def _coerce_balance_start(date_value, hours_value) -> tuple[str, float]:
+    """Gleitzeit-Start prüfen: ISO-Datum oder "" (aus); Saldo als endliche Zahl."""
+    start = date_value.strip() if isinstance(date_value, str) else ""
+    if start:
+        try:
+            start = datetime.strptime(start, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            logger.warning("Config: 'balance_start_date' ungültig (%r) — Gleitzeit aus.", date_value)
+            start = ""
+    hours = 0.0
+    if isinstance(hours_value, (int, float)) and not isinstance(hours_value, bool):
+        if abs(hours_value) <= 10000:  # False auch für inf/NaN
+            hours = float(hours_value)
+        else:
+            logger.warning("Config: 'balance_start_hours' ungültig (%r) — verwende 0.", hours_value)
+    elif hours_value is not None:
+        logger.warning("Config: 'balance_start_hours' ungültig (%r) — verwende 0.", hours_value)
+    return start, hours
 
 
 def _coerce_target_hours(value) -> list[float]:

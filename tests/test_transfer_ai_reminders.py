@@ -382,11 +382,14 @@ def test_week_view_includes_live_session_and_balance(app):
     app.start_session()
     app.timer_start_time -= 2 * 3600
     app.config["target_hours"] = [8.0] * 7
+    # Arbeitszeitfenster vorbei → heutiges Soll zählt (sonst erst ab 18:00).
+    app.config["remind_window"] = "00:00-00:01"
     app._show_week_view()
     texts = [w.cget("text") for w in app.week_view._legend_frame.winfo_children() if isinstance(w, Label)]
     assert any(t.startswith("█ Live 2:0") for t in texts), texts
-    assert any(t.startswith("Soll ") and "Saldo -" in t for t in texts), texts
-    app._show_timer_view()
+    summary = " ".join(w.cget("text") for w in reversed(app.week_view._summary_frame.winfo_children()))
+    assert summary.startswith("Σ 2:0") and "Soll " in summary and "Saldo -" in summary, summary
+    app._show_day_view()
     app.stop_session()
 
 

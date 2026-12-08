@@ -112,6 +112,7 @@ from utils import (
     parse_time_range,
     parse_ui_date,
     prewarm_holiday_cache,
+    round_hours_to_minutes,
     save_config,
     target_hours_for,
 )
@@ -268,6 +269,10 @@ class App:
         self._total_cache_val: float = 0.0
         self._break_cache_key: tuple | None = None
         self._break_cache_val: float = 0.0
+        # Tag-/KW-Zeile der Timer-Kachel: gespeicherte Stunden der ISO-Woche
+        # ({iso: {project: hours}}, ohne Live-Anteil) je (Benutzer, Montag).
+        self._tile_week_cache_key: tuple | None = None
+        self._tile_week_cache_val: dict = {}
         self._timer_state_text = "Leerlauf"
         os.makedirs(PATH_TO_SOUNDS, exist_ok=True)
 
@@ -590,31 +595,34 @@ class App:
         self.timer_frame = Frame(self.tile_container, bg="#C0C0C0", border=2, relief="sunken", padx=5, pady=5)
         self.timer_frame.grid(row=0, column=0, sticky="nsew")
 
+        # Leerlauf-Grau schon beim Start — identisch zu _set_timer_color("idle")
+        # (früher rot bis zum ersten Stopp, danach grau).
         self.timer_time_label = Label(
-            self.timer_frame, text="00:00:00", bg="#C0C0C0", fg="red", font=("MS Sans Serif", 28, "bold")
+            self.timer_frame, text="00:00:00", bg="#C0C0C0", fg="#666666", font=("MS Sans Serif", 28, "bold")
         )
         self.timer_time_label.grid(row=0, column=0, pady=5, padx=10, sticky="w")
 
         self.timer_subtitle_label = Label(
-            self.timer_frame, text="", bg="#C0C0C0", fg="#000000", font=("MS Sans Serif", 12)
+            self.timer_frame, text="", bg="#C0C0C0", fg="#666666", font=("MS Sans Serif", 12)
         )
         self.timer_subtitle_label.grid(row=0, column=1, pady=5, padx=10, sticky="w")
 
         # Pause timer — directly in timer_frame, right-aligned below the toggle button
+        # Nur während einer Pause sichtbar (kein »--:--«-Platzhalter im Leerlauf).
         self.break_time_label = Label(
-            self.timer_frame, text="--:--", bg="#C0C0C0", fg="#0000FF", font=("MS Sans Serif", 12, "bold")
+            self.timer_frame, text="", bg="#C0C0C0", fg="#0000FF", font=("MS Sans Serif", 12, "bold")
         )
         self.break_time_label.grid(row=0, column=2, pady=5, padx=10, sticky="e")
         _ToolTip(self.break_time_label, "Aktuelle Pause (Countdown oder Dauer)")
 
-        # Row 1: compact totals
+        # Row 1: Tag-/KW-Summe aller Projekte (Projekt-Gesamtzeit im Tooltip)
         self.timer_total_label = Label(self.timer_frame, text="", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 9))
         self.timer_total_label.grid(row=1, column=0, columnspan=2, padx=12, pady=(0, 2), sticky="sw")
-        _ToolTip(self.timer_total_label, "Gesamte Projektzeit über alle Tage (der große Timer zeigt den gewählten Tag)")
+        self._timer_total_tip = _ToolTip(self.timer_total_label, "")
 
         self.break_total_label = Label(self.timer_frame, text="", bg="#C0C0C0", fg="#404040", font=("MS Sans Serif", 9))
         self.break_total_label.grid(row=1, column=2, padx=12, pady=(0, 2), sticky="se")
-        _ToolTip(self.break_total_label, "Pausenzeit heute")
+        self._break_total_tip = _ToolTip(self.break_total_label, "")
 
         self.timer_frame.grid_columnconfigure(0, weight=0)
         self.timer_frame.grid_columnconfigure(1, weight=1)
@@ -1290,7 +1298,8 @@ class App:
 
         view_menu = Menu(menubar, tearoff=0)
         view_menu.add_command(label="Wochenansicht", command=self._show_week_view)
-        view_menu.add_command(label="Timer-Ansicht", command=self._show_timer_view)
+        view_menu.add_command(label="Monatsübersicht", command=self._show_month_view)
+        view_menu.add_command(label="Tagesliste", command=self._show_day_view)
         view_menu.add_separator()
         # Datums-Navigation: macht Strg+←/→/T entdeckbar.
         view_menu.add_command(label="Tag zurück", accelerator="Strg+←", command=lambda: self._step_date(-1))
@@ -2085,9 +2094,21 @@ class App:
         self._timer_state_text = labels.get(state, "")
         # Wenn keine Session aktiv ist, zeigt der Untertitel direkt den Status.
         if state != "running":
-            self.timer_subtitle_label.config(text=self._timer_state_text, fg=fg)
+            self.timer_subtitle_label.config(text=self._timer_subtitle_text(self._get_project_silent()), fg=fg)
         else:
             self.timer_subtitle_label.config(fg="#000000")
+
+    def _timer_subtitle_text(self, project: str | None) -> str:
+        """Untertitel der Timer-Kachel: Status · Projekt (ohne Benutzername).
+
+        Im Leerlauf auf einem anderen Tag steht statt »Leerlauf« das Datum —
+        der große Timer zeigt dann die Zeit DIESES Tages.
+        """
+        state = self._timer_state_text
+        if state == "Leerlauf" and not self._is_viewing_today():
+            d = datetime.strptime(self._get_selected_date(), UI_DATE_FORMAT)
+            state = f"{_WEEKDAYS_DE[d.weekday()]} {d:%d.%m.%Y}"
+        return f"{state} \u00b7 {project}" if project else state
 
     def _set_button_state_idle(self):
         """Set buttons to idle state: Start enabled, Pause+Stop disabled."""
@@ -2359,7 +2380,7 @@ class App:
         self._break_active = False
         self._break_end_ts = 0.0
         self._break_started_ts = 0.0
-        self.break_time_label.config(text="--:--")
+        self.break_time_label.config(text="")
         if self._mini_toplevel:
             self._mini_break_label.config(text="")
 
@@ -2749,6 +2770,22 @@ class App:
         self.date_entry.delete(0, END)
         self.date_entry.insert(0, new_date.strftime(UI_DATE_FORMAT))
         self._on_date_changed()
+
+    def set_view_date(self, d) -> bool:
+        """Setzt das Datumsfeld auf ``d`` und lädt über den regulären Pfad neu.
+
+        Für die Wochen-Navigation (‹ ›): Tagesliste, Statusleiste und Notiz
+        ziehen mit. Rückgabe: False, wenn das Feld schon ``d`` zeigte (dann
+        passiert nichts).
+        """
+        text = d.strftime(UI_DATE_FORMAT)
+        if self.date_entry.get().strip() == text:
+            return False
+        self._flush_pending_note()
+        self.date_entry.delete(0, END)
+        self.date_entry.insert(0, text)
+        self._on_date_changed()
+        return True
 
     def _jump_view_to_today(self):
         """Springt mit dem Datumsfeld auf heute (wie ``_step_date``, inkl. Notiz-Flush).
@@ -3151,19 +3188,27 @@ class App:
         week_view = getattr(self, "week_view", None)
         return week_view.all_projects if week_view else True
 
-    def _show_week_view(self) -> None:
-        self.toggle_view_button.configure(text="‹ Timer", command=self._show_timer_view)
+    def _show_week_view(self, mode: str = "week") -> None:
+        """Wochen-Kachel über der Tagesliste zeigen (``mode``: "week"/"month")."""
+        self.toggle_view_button.configure(text="‹ Tag", command=self._show_day_view)
         self.toggle_view_button.lift()
-        # Woche des gewählten Datums zeigen, nicht stur die aktuelle.
+        self.week_view.set_mode(mode, refresh=False)
+        # Woche/Monat des gewählten Datums zeigen, nicht stur die aktuelle.
         d = parse_ui_date(self.date_entry.get())
         if d is not None:
             self.week_view.sync_to_date(d)
         self.week_view.show()
 
-    def _show_timer_view(self) -> None:
+    def _show_month_view(self) -> None:
+        self._show_week_view(mode="month")
+
+    def _show_day_view(self) -> None:
+        """Zurück zur Tagesliste (die Wochen-Kachel überdeckt sie, nicht den Timer)."""
         self.week_view.hide()
         self.toggle_view_button.configure(text="Woche ›", command=self._show_week_view)
         self.toggle_view_button.lift()
+
+    _show_timer_view = _show_day_view  # alter Name (vor v2.6)
 
     def _refresh_week_view(self) -> None:
         week_view = getattr(self, "week_view", None)
@@ -3220,6 +3265,7 @@ class App:
         self._daily_dur_cache_key = None
         self._total_cache_key = None
         self._break_cache_key = None
+        self._tile_week_cache_key = None
 
     def _mark_dirty(self):
         """Signal that the DB changed and the display may be stale."""
@@ -3242,6 +3288,8 @@ class App:
         project = self._get_project_silent()
         name = self._get_name_silent()
         if not project or not name:
+            # Tag/KW-Zeile braucht nur den Benutzer — nicht veralten lassen.
+            self._refresh_total_label(project, name)
             return
         date_str = self._get_selected_date()
         # Über den Cache routen: der frisch berechnete Wert steht damit auch
@@ -4287,7 +4335,7 @@ class App:
             self._break_end_ts = 0.0
             self._break_started_ts = 0.0
             self._current_break_source = ""
-            self.break_time_label.config(text="--:--")
+            self.break_time_label.config(text="")
             if self._mini_toplevel:
                 self._mini_break_label.config(text="")
 
@@ -4389,7 +4437,7 @@ class App:
             if self._mini_toplevel:
                 self._mini_break_label.config(text=break_text)
         else:
-            self.break_time_label.config(text="--:--")
+            self.break_time_label.config(text="")
             if self._mini_toplevel:
                 self._mini_break_label.config(text="")
 
@@ -4413,7 +4461,7 @@ class App:
             hours, minutes = divmod(minutes, 60)
             time_text = f"{int(hours):02}:{int(minutes):02}:{int(seconds):02}"
             self.timer_time_label.config(text=time_text)
-            self.timer_subtitle_label.config(text=f"{self._timer_state_text} \u00b7 {name} \u00b7 Projekt {project}")
+            self.timer_subtitle_label.config(text=self._timer_subtitle_text(project))
             if self._mini_toplevel:
                 self._mini_timer_label.config(text=time_text)
 
@@ -4427,7 +4475,7 @@ class App:
                 # ohne Cache-Invalidierung: die Caches spiegeln gespeicherte
                 # DB-Zustände, die dieser Tick nicht ändert; der Live-Anteil
                 # der laufenden Session wird separat addiert.
-                if self._week_view_active and self.week_view.offset == 0:
+                if self._week_view_active and self.week_view.shows_current():
                     self._refresh_week_view()
 
             if self.pomodoro_enabled and not self._break_active and self.timer_running:
@@ -4543,7 +4591,7 @@ class App:
             hours, minutes = divmod(minutes, 60)
             time_text = f"{int(hours):02}:{int(minutes):02}:{int(seconds):02}"
             self.timer_time_label.config(text=time_text)
-            self.timer_subtitle_label.config(text=f"{self._timer_state_text} \u00b7 {name} \u00b7 Projekt {project}")
+            self.timer_subtitle_label.config(text=self._timer_subtitle_text(project))
             if self._mini_toplevel:
                 self._mini_timer_label.config(text=time_text)
         else:
@@ -4812,26 +4860,38 @@ class App:
             self._refresh_week_view()
 
     def _refresh_total_label(self, project: str | None = None, name: str | None = None):
-        """Refresh the total-time and daily-break labels below the timer."""
+        """Zweite Zeile der Timer-Kachel (Tag/KW aller Projekte) + Pausensumme.
+
+        »Tag 3:20 h · KW 22:46 h« = alle Projekte des angezeigten Tages bzw.
+        seiner ISO-Woche (gespeicherte Sessions + Live-Anteil, wenn heute) —
+        dieselben Zahlen wie in der Wochenansicht. Die Gesamtzeit des gewählten
+        Projekts über alle Tage steht im Tooltip.
+        """
         if not self.db_conn:
             return
         if project is None:
             project = self._get_project_silent()
         if name is None:
             name = self._get_name_silent()
-        if not project or not name:
+        if not name:
             self.timer_total_label.config(text="")
+            self._timer_total_tip.set_text("")
             self.break_total_label.config(text="")
+            self._break_total_tip.set_text("")
             return
 
-        total_key = (name, project)
-        if total_key != self._total_cache_key:
-            self._total_cache_val = calculate_duration(project=project, name=name, conn=self.db_conn)
-            self._total_cache_key = total_key
-        total = self._total_cache_val
-        t_min, t_sec = divmod(int(total), 60)
-        t_hr, t_min = divmod(t_min, 60)
-        self.timer_total_label.config(text=f"\u03a3 Projekt gesamt: {t_hr:02}:{t_min:02}:{t_sec:02}")
+        view_day = datetime.strptime(self._get_selected_date(), UI_DATE_FORMAT).date()
+        day_h, week_h = self._tile_day_week_hours(name, view_day)
+        kw = view_day.isocalendar()[1]
+        self.timer_total_label.config(text=f"Tag {fmt_hours_hm(day_h)} \u00b7 KW {fmt_hours_hm(week_h)}")
+        tip = f"Tag = alle Projekte am {view_day:%d.%m.%Y}, KW = alle Projekte der KW {kw}"
+        if project:
+            total_key = (name, project)
+            if total_key != self._total_cache_key:
+                self._total_cache_val = calculate_duration(project=project, name=name, conn=self.db_conn)
+                self._total_cache_key = total_key
+            tip = f"Projekt »{project}« gesamt (alle Tage): {fmt_hours_hm(self._total_cache_val / 3600)}\n" + tip
+        self._timer_total_tip.set_text(tip)
 
         view_date = self._get_selected_date()
         break_key = (name, view_date)
@@ -4843,8 +4903,35 @@ class App:
         b_hr, b_min = divmod(b_min, 60)
         if brk > 0:
             self.break_total_label.config(text=f"Pause: {b_hr:02}:{b_min:02}:{b_sec:02}")
+            when = "heute" if self._is_viewing_today() else f"am {view_day:%d.%m.%Y}"
+            self._break_total_tip.set_text(f"Pausenzeit {when}")
         else:
             self.break_total_label.config(text="")
+            self._break_total_tip.set_text("")
+
+    def _tile_day_week_hours(self, name: str, view_day) -> tuple[float, float]:
+        """(Tag, KW) in Stunden für die Timer-Kachel — alle Projekte.
+
+        Gespeicherte Sessions der ISO-Woche kommen aus EINEM gecachten Scan
+        (Invalidierung mit den übrigen Dauer-Caches); der Live-Anteil der
+        laufenden Sitzung wird bei jedem Aufruf frisch addiert. Jeder
+        (Projekt, Tag)-Wert wird wie in der Wochenansicht minutengerundet,
+        damit beide Anzeigen dieselben Summen zeigen.
+        """
+        monday = view_day - timedelta(days=view_day.weekday())
+        key = (name, monday)
+        if key != self._tile_week_cache_key:
+            rows = compute_last_n_days_hours_by_project(self.db_conn, name, n=7, end_date=monday + timedelta(days=6))
+            self._tile_week_cache_val = {iso: by for iso, by in rows}
+            self._tile_week_cache_key = key
+        week = {iso: dict(by) for iso, by in self._tile_week_cache_val.items()}
+        live_project = self._running_project()
+        today_iso = datetime.now().date().strftime(DATE_FORMAT)
+        if live_project and today_iso in week:
+            live_h = max(0.0, time.time() - self._live_segment_start_today()) / 3600
+            week[today_iso][live_project] = week[today_iso].get(live_project, 0.0) + live_h
+        per_day = {iso: sum(round_hours_to_minutes(h) for h in by.values()) for iso, by in week.items()}
+        return per_day.get(view_day.strftime(DATE_FORMAT), 0.0), sum(per_day.values())
 
     def open_stats_dashboard(self):
         """Öffnet das Dashboard; startet den Server lazy beim ersten Klick.
