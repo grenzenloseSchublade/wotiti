@@ -67,17 +67,20 @@ def test_project_color_stable():
     assert project_color("") in WEEK_PROJECT_COLORS
 
 
-def test_new_project_sentinel_in_combobox(app_instance):
-    """Die Projekt-Combobox enthält den 'Neues Projekt'-Sentinel."""
-    from app import NEW_PROJECT_LABEL
-    from db_helper import check_project
+def test_project_combobox_has_no_sentinel(app_instance):
+    """Die Projektliste enthält nur echte, sichtbare Projekte — kein
+    »Neues Projekt«-Sentinel (Anlegen über den »Neu...«-Button)."""
+    from db_helper import check_project, set_archived
 
     check_project(app_instance.db_conn, "Demo")
+    check_project(app_instance.db_conn, "Alt")
+    set_archived(app_instance.db_conn, "project", "Alt", True)
     app_instance._combobox_dirty = True
     app_instance._refresh_comboboxes(force=True)
     values = list(app_instance.project_entry["values"])
-    assert NEW_PROJECT_LABEL in values
     assert "Demo" in values
+    assert "Alt" not in values
+    assert not [v for v in values if "Neu" in v]
 
 
 def test_idle_timeout_config_default(app_instance):
@@ -155,25 +158,14 @@ def test_maybe_auto_stop_idle(app_instance, monkeypatch):
     assert app_instance.timer_running is False
 
 
-def test_get_project_rejects_sentinel(app_instance):
-    """Der Sentinel-Eintrag wird nie als echtes Projekt zurückgegeben."""
-    from app import NEW_PROJECT_LABEL
-
-    app_instance.project_entry.set(NEW_PROJECT_LABEL)
-    assert app_instance._get_project_silent() is None
-    assert app_instance.get_project() is None
-
-
 def test_set_project_syncs_last_valid(app_instance):
-    """_set_project hält _last_valid_project synchron und filtert den Sentinel."""
-    from app import NEW_PROJECT_LABEL
-
+    """_set_project hält _last_valid_project synchron; leer erfindet keinen Namen."""
     app_instance._set_project("Alpha")
     assert app_instance.project_entry.get() == "Alpha"
     assert app_instance._last_valid_project == "Alpha"
-    app_instance._set_project(NEW_PROJECT_LABEL)
-    assert app_instance.project_entry.get() == "1"
-    assert app_instance._last_valid_project == "1"
+    app_instance._set_project("")
+    assert app_instance.project_entry.get() == "Alpha"
+    assert app_instance._last_valid_project == "Alpha"
 
 
 def test_step_date(app_instance):
@@ -740,11 +732,12 @@ def test_note_flush_saves_under_loaded_key_on_user_switch(app_instance):
 
 
 def test_name_combobox_locked_during_session(app_instance):
-    """Die Benutzer-Combobox ist während einer laufenden Session gesperrt."""
+    """Die Benutzer-Combobox ist während einer laufenden Session gesperrt,
+    danach wieder eine (readonly) Auswahlliste — nie frei tippbar."""
     _start_test_session(app_instance, name="lock_user")
     assert str(app_instance.name_entry.cget("state")) == "disabled"
     app_instance.stop_session()
-    assert str(app_instance.name_entry.cget("state")) == "normal"
+    assert str(app_instance.name_entry.cget("state")) == "readonly"
 
 
 def test_date_entry_normalizes_unpadded_input(app_instance):
@@ -2306,7 +2299,7 @@ def test_project_dialog_return_on_cancel_creates_nothing(app_instance):
 
 
 # ---------------------------------------------------------------------------
-# Tippfehler-Falle: get_name/get_project prüfen case-insensitiv gegen Bestand
+# Auswahl statt Freitext: get_name/get_project liefern die Auswahl, ohne Dialog
 # ---------------------------------------------------------------------------
 
 
@@ -2325,7 +2318,7 @@ def _patch_askyesno_recording(monkeypatch, answer=True):
 
 
 def test_get_name_exact_match_stays_silent(app_instance, monkeypatch):
-    """Exakter Bestands-Treffer: unverändert übernehmen, kein Dialog."""
+    """Gewählter Bestands-Benutzer: unverändert übernehmen, kein Dialog."""
     from db_helper import check_user
 
     check_user(app_instance.db_conn, "TestKunde")
@@ -2333,89 +2326,6 @@ def test_get_name_exact_match_stays_silent(app_instance, monkeypatch):
     app_instance.name_entry.set("TestKunde")
     assert app_instance.get_name() == "TestKunde"
     assert asks == []
-
-
-def test_get_name_adopts_existing_case_variant(app_instance, monkeypatch):
-    """„testkunde" statt „TestKunde": Bestandsname wird übernommen — kein neuer
-    (case-sensitiver) Benutzer, kein Dialog, Hinweis in der Konsole, Feld korrigiert."""
-    from db_helper import check_user
-
-    check_user(app_instance.db_conn, "TestKunde")
-    asks = _patch_askyesno_recording(monkeypatch)
-    app_instance.name_entry.set("tEstKunde")
-    assert app_instance.get_name() == "TestKunde"
-    assert asks == []
-    assert app_instance.name_entry.get() == "TestKunde"
-    assert "übernommen" in app_instance.console.get("1.0", END)
-
-
-def test_get_name_adopts_archived_case_variant(app_instance, monkeypatch):
-    """Auch archivierte Benutzer zählen zum Bestand — sonst entstünde genau
-    das Case-Duplikat, das der Check verhindern soll."""
-    from db_helper import check_user, set_archived
-
-    check_user(app_instance.db_conn, "AlterNutzer")
-    set_archived(app_instance.db_conn, "user", "AlterNutzer", True)
-    asks = _patch_askyesno_recording(monkeypatch)
-    app_instance.name_entry.set("alternutzer")
-    assert app_instance.get_name() == "AlterNutzer"
-    assert asks == []
-
-
-def test_get_name_unknown_asks_no_aborts(app_instance, monkeypatch):
-    """Komplett unbekannter Name: Rückfrage — „Nein" liefert None (kein Anlegen)."""
-    from db_helper import get_all_users
-
-    asks = _patch_askyesno_recording(monkeypatch, answer=False)
-    app_instance.name_entry.set("Nagelneu")
-    assert app_instance.get_name() is None
-    assert len(asks) == 1
-    assert "Nagelneu" not in get_all_users(app_instance.db_conn, include_archived=True)
-
-
-def test_get_name_unknown_asks_yes_returns_name(app_instance, monkeypatch):
-    """Rückfrage mit „Ja": Name wird zurückgegeben (Anlegen passiert erst in der DB-Schicht)."""
-    asks = _patch_askyesno_recording(monkeypatch, answer=True)
-    app_instance.name_entry.set("Nagelneu")
-    assert app_instance.get_name() == "Nagelneu"
-    assert len(asks) == 1
-
-
-def test_get_project_adopts_existing_case_variant(app_instance, monkeypatch):
-    """Dieselbe Falle beim Projekt: Case-Variante übernimmt das Bestands-Projekt."""
-    from db_helper import check_project
-
-    check_project(app_instance.db_conn, "Backend")
-    asks = _patch_askyesno_recording(monkeypatch)
-    app_instance.project_entry.set("backend")
-    assert app_instance.get_project() == "Backend"
-    assert asks == []
-    assert app_instance.project_entry.get() == "Backend"
-
-
-def test_get_project_unknown_asks_no_aborts(app_instance, monkeypatch):
-    asks = _patch_askyesno_recording(monkeypatch, answer=False)
-    app_instance.project_entry.set("GanzNeu")
-    assert app_instance.get_project() is None
-    assert len(asks) == 1
-
-
-def test_start_session_with_case_variant_uses_existing_user(app_instance, monkeypatch):
-    """End-to-End: Start mit „hans" trackt auf den bestehenden „Hans" —
-    es entsteht KEIN zweiter Benutzer und keine Rückfrage."""
-    from db_helper import check_project, check_user, get_all_users
-
-    check_project(app_instance.db_conn, "1")  # Projekt existiert bereits
-    check_user(app_instance.db_conn, "Hans")  # Bestands-Benutzer
-    asks = _patch_askyesno_recording(monkeypatch)
-    app_instance.name_entry.set("hans")
-    app_instance.project_entry.set("1")
-    app_instance.start_session()
-    assert asks == []
-    assert app_instance.session_active.get(("Hans", "1")) is True
-    users = get_all_users(app_instance.db_conn, include_archived=True)
-    assert "hans" not in users
-    app_instance.stop_session()
 
 
 # --- UX-Nachzügler: Erststart-Seeding, "+"-Button, stille Refresh-Getter,
@@ -2431,8 +2341,8 @@ def test_first_start_seeds_default_project(app_instance):
 
 
 def test_first_start_click_needs_no_prompt(app_instance, monkeypatch):
-    """Erster Start-Klick auf frischer DB: keine »Neu anlegen?«-Rückfrage —
-    _resolve_typed_name gilt nur für vom Nutzer getippte NEUE Namen."""
+    """Erster Start-Klick auf frischer DB: keine Rückfrage — Benutzer und
+    Projekt "1" wurden beim Start geseedet."""
     asks = _patch_askyesno_recording(monkeypatch)
     app_instance.start_session()
     assert asks == []
@@ -2447,22 +2357,9 @@ def test_add_event_button_visible_on_startup(app_instance):
     assert app_instance.add_event_button.grid_info() != {}
 
 
-def test_resolve_typed_name_corrects_foreign_entry(app_instance):
-    """Case-Korrektur landet im übergebenen Feld (Nachtrags-Dialog), nicht
-    im Projektfeld des Hauptfensters."""
-    from db_helper import check_project
-
-    check_project(app_instance.db_conn, "Alpha")
-    app_instance.project_entry.set("1")
-    captured = []
-    assert app_instance._resolve_typed_name("alpha", kind="project", entry_setter=captured.append) == "Alpha"
-    assert captured == ["Alpha"]
-    assert app_instance.project_entry.get() == "1"
-
-
 def test_update_duration_never_prompts(app_instance, monkeypatch):
-    """F5/»Neu laden« liest nur: für einen frisch getippten neuen Projektnamen
-    darf weder ein »Neu anlegen?«-Modal erscheinen noch etwas angelegt werden."""
+    """F5/»Neu laden« liest nur: für einen unbekannten Projektwert darf weder
+    ein Modal erscheinen noch etwas angelegt werden."""
     from db_helper import get_all_projects
 
     asks = _patch_askyesno_recording(monkeypatch)
@@ -2622,13 +2519,14 @@ def test_live_segment_clamped_to_midnight(app_instance):
     assert app_instance._live_segment_start_today() == midnight
 
 
-def test_switch_after_typed_project_stops_the_running_one(app_instance, monkeypatch):
-    """Regression: Projekt getippt (nicht gewählt) → Umschalten stoppt DAS laufende Projekt."""
+def test_switch_stops_the_running_project_not_last_valid(app_instance, monkeypatch):
+    """Regression: Umschalten stoppt DAS laufende Projekt (session_active),
+    auch wenn der Merker _last_valid_project davon abweicht."""
     _patch_messageboxes(monkeypatch)
     app = app_instance
     app.name_entry.set("typed_user")
     app._set_project("A")
-    app.project_entry.set("B")  # getippt: _last_valid_project bleibt "A"
+    app.project_entry.set("B")  # programmatisch, ohne Handler: Merker bleibt "A"
     app.start_session()
     from db_helper import get_latest_open_start, update_event
 
@@ -2697,3 +2595,310 @@ def test_untouched_long_note_is_not_truncated_on_refresh(app_instance):
     app._load_note()
     app._force_date_refresh()
     assert get_daily_meta(app.db_conn, name, project, date_iso)["note"] == long_note
+
+
+# ---------------------------------------------------------------------------
+# Projekt-/Benutzerauswahl als Dropdown-Liste (readonly, Schnellwahl, »Neu...«)
+# ---------------------------------------------------------------------------
+
+
+def _press(widget, keysym, state=0):
+    """Taste an ein Widget senden (mit Fokus, wie ein echter Tastendruck)."""
+    widget.focus_force()
+    widget.update()
+    widget.event_generate("<KeyPress>", keysym=keysym, state=state)
+    widget.update()
+
+
+def _seed(app, projects=(), users=()):
+    from db_helper import check_project, check_user
+
+    for p in projects:
+        check_project(app.db_conn, p)
+    for u in users:
+        check_user(app.db_conn, u)
+    app._combobox_dirty = True
+    app._refresh_comboboxes(force=True)
+
+
+def _dialog_entry(win):
+    from tkinter import Entry
+
+    return next(w for w in win.winfo_children() if isinstance(w, Entry))
+
+
+def _submit_name_dialog(app, opener, text):
+    opener()
+    win = _find_editor(app)
+    _dialog_entry(win).insert(0, text)
+    _invoke_editor_button(win, "Anlegen")
+    return win
+
+
+def test_selection_comboboxes_readonly_in_all_states(app_instance):
+    """Benutzer/Projekt/Mini sind nie frei tippbar: readonly (Leerlauf/Lauf),
+    gesperrt in der Pause; der Name bleibt während einer Session gesperrt."""
+    app = app_instance
+    assert str(app.name_entry.cget("state")) == "readonly"
+    assert str(app.project_entry.cget("state")) == "readonly"
+    app._set_button_state_running()
+    assert str(app.project_entry.cget("state")) == "readonly"
+    assert str(app.name_entry.cget("state")) == "disabled"
+    app._set_button_state_break()
+    assert str(app.project_entry.cget("state")) == "disabled"
+    assert str(app.new_project_button.cget("state")) == "disabled"
+    app._set_button_state_idle()
+    assert str(app.name_entry.cget("state")) == "readonly"
+    assert str(app.project_entry.cget("state")) == "readonly"
+    assert str(app.new_project_button.cget("state")) == "normal"
+    app._enter_mini_mode()
+    assert str(app._mini_project_combo.cget("state")) == "readonly"
+    app._exit_mini_mode()
+
+
+def test_type_ahead_cycles_and_selects(app_instance):
+    """Buchstabe wählt den nächsten passenden Eintrag (zyklisch, Groß/klein egal)
+    und läuft durch denselben Handler wie eine Mausauswahl (Notiz lädt nach)."""
+    from db_helper import set_daily_note
+
+    app = app_instance
+    _seed(app, projects=("Alpha", "Beta", "bravo"))
+    app._set_project("Alpha")
+    app._load_note()
+    set_daily_note(app.db_conn, app._get_name_silent(), "bravo", app._selected_date_iso(), "Notiz bravo")
+    _press(app.project_entry, "b")
+    assert app.project_entry.get() == "Beta"
+    _press(app.project_entry, "B")
+    assert app.project_entry.get() == "bravo"
+    assert app._last_valid_project == "bravo"
+    assert app.note_entry.get("1.0", "end-1c") == "Notiz bravo"
+    _press(app.project_entry, "b")
+    assert app.project_entry.get() == "Beta"
+    _press(app.project_entry, "x")  # kein Treffer → unverändert, kein Freitext
+    assert app.project_entry.get() == "Beta"
+
+
+def test_type_ahead_ignores_control_and_selects_user(app_instance):
+    """Strg+Taste bleibt den Shortcuts; im Benutzerfeld wählt „h" den Bestand „Hans"."""
+    app = app_instance
+    _seed(app, projects=("Gamma",), users=("Hans",))
+    app._set_project("1")
+    _press(app.project_entry, "g", state=0x4)
+    assert app.project_entry.get() == "1"
+    app.name_entry.set("")
+    _press(app.name_entry, "h")
+    assert app.name_entry.get() == "Hans"
+
+
+def test_new_project_button_creates_validated_project(app_instance, monkeypatch):
+    """»Neu...« legt ein gültiges Projekt an und wählt es; Case-Duplikat,
+    leere und ungültige Namen werden abgelehnt (Dialog bleibt offen)."""
+    from db_helper import get_all_projects
+
+    calls = _patch_messageboxes(monkeypatch)
+    app = app_instance
+    win = _submit_name_dialog(app, app.new_project_button.invoke, " Kunde ")
+    assert not win.winfo_exists()
+    assert "Kunde" in get_all_projects(app.db_conn)
+    assert app.project_entry.get() == "Kunde"
+    for bad in ("kunde", "   ", "a/b"):
+        win = _submit_name_dialog(app, app.new_project_button.invoke, bad)
+        assert win.winfo_exists()
+        win.destroy()
+    assert len([kind for kind, _a in calls if kind == "warning"]) == 3
+    assert [p for p in get_all_projects(app.db_conn, include_archived=True) if p.lower() == "kunde"] == ["Kunde"]
+
+
+def test_new_project_unarchives_instead_of_duplicate(app_instance, monkeypatch):
+    """Name eines ausgeblendeten Projekts → wieder einblenden statt Duplikat."""
+    from db_helper import get_all_projects, set_archived
+
+    _patch_messageboxes(monkeypatch)  # askyesno → True
+    app = app_instance
+    _seed(app, projects=("Altprojekt",))
+    set_archived(app.db_conn, "project", "Altprojekt", True)
+    _submit_name_dialog(app, app._add_project_dialog, "altprojekt")
+    assert "Altprojekt" in get_all_projects(app.db_conn)
+    assert "altprojekt" not in get_all_projects(app.db_conn, include_archived=True)
+    assert app.project_entry.get() == "Altprojekt"
+
+
+def test_add_user_dialog_creates_and_rejects_duplicate(app_instance, monkeypatch):
+    from db_helper import get_all_users
+
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    _submit_name_dialog(app, app._add_user_dialog, "Grete")
+    assert "Grete" in get_all_users(app.db_conn)
+    assert app.name_entry.get() == "Grete"
+    win = _submit_name_dialog(app, app._add_user_dialog, "grete")
+    assert win.winfo_exists()
+    win.destroy()
+    assert "grete" not in get_all_users(app.db_conn, include_archived=True)
+
+
+def test_file_menu_offers_new_project_and_user(app_instance):
+    app = app_instance
+    menubar = app.master.nametowidget(app.master.cget("menu"))
+    file_menu = app.master.nametowidget(menubar.entrycget("Datei", "menu"))
+    labels = [
+        file_menu.entrycget(i, "label") for i in range(file_menu.index("end") + 1) if file_menu.type(i) == "command"
+    ]
+    assert "Neues Projekt..." in labels
+    assert "Neuer Benutzer..." in labels
+
+
+def test_edit_dialog_cannot_create_projects(app_instance, monkeypatch):
+    """Session-Editor: readonly-Liste aus sichtbaren Projekten + dem eigenen
+    (auch ausgeblendeten) Projekt — Tippen legt nichts an."""
+    from db_helper import get_all_projects, set_archived
+
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    name = "ed_ro"
+    _seed(app, projects=("Alt", "Beta"))
+    _log_closed_session(app, name, project="Alt")
+    set_archived(app.db_conn, "project", "Alt", True)
+    app._combobox_dirty = True
+    app._refresh_comboboxes(force=True)
+    _view_day(app, name, "23-06-2026")
+    app._edit_event(session=app._day_sessions[0])
+    win = _find_editor(app)
+    combo = _editor_project_combo(win)
+    assert str(combo.cget("state")) == "readonly"
+    values = list(combo.tk.splitlist(combo.cget("values")))
+    assert "Alt" in values and "Beta" in values
+    assert set(values) <= set(get_all_projects(app.db_conn, include_archived=True))
+    before = get_all_projects(app.db_conn, include_archived=True)
+    _press(combo, "z")
+    assert combo.get() == "Alt"
+    _invoke_editor_button(win, "Speichern")
+    assert get_all_projects(app.db_conn, include_archived=True) == before
+
+
+def test_manual_event_combo_readonly_and_reloads_note(app_instance):
+    """Nachtrag-Dialog: readonly-Projektliste; Projektwechsel lädt die Notiz
+    des gewählten Projekts (kein Überschreiben einer fremden Notiz)."""
+    from tkinter import Text
+    from tkinter.ttk import Combobox
+
+    from db_helper import set_daily_note
+
+    app = app_instance
+    _seed(app, projects=("Kunde", "Intern"))
+    app.set_today_date()
+    app._set_project("Kunde")
+    iso = app._selected_date_iso()
+    set_daily_note(app.db_conn, app._get_name_silent(), "Intern", iso, "Notiz Intern")
+    app.add_manual_event()
+    win = _find_editor(app)
+    combo = next(w for w in win.winfo_children() if isinstance(w, Combobox))
+    note = next(w for w in win.winfo_children() if isinstance(w, Text))
+    assert str(combo.cget("state")) == "readonly"
+    assert combo.get() == "Kunde"
+    assert note.get("1.0", "end-1c") == ""
+    _press(combo, "i")
+    assert combo.get() == "Intern"
+    assert note.get("1.0", "end-1c") == "Notiz Intern"
+    win.destroy()
+
+
+def test_settings_save_without_changes_keeps_selection(app_instance, monkeypatch):
+    """Speichern ohne geänderte Standards setzt die Hauptauswahl nicht zurück;
+    die Standard-Felder sind readonly."""
+    from tkinter.ttk import Combobox
+
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    _seed(app, projects=("Zeta",), users=("Zweitnutzer",))
+    app.name_entry.set("Zweitnutzer")
+    app._on_name_selected()
+    app.project_entry.set("Zeta")
+    app._on_project_selected()
+    app.open_settings()
+    win = _find_editor(app)
+    stack, combos = [win], []
+    while stack:
+        w = stack.pop()
+        stack.extend(w.winfo_children())
+        if isinstance(w, Combobox) and "(zuletzt genutztes)" in w.tk.splitlist(w.cget("values")):
+            combos.append(w)
+    assert combos and str(combos[0].cget("state")) == "readonly"
+    _invoke_editor_button(win, "Speichern")
+    assert app.name_entry.get() == "Zweitnutzer"
+    assert app.project_entry.get() == "Zeta"
+
+
+def test_transferred_checkbox_creates_no_user_or_orphan(app_instance):
+    """✓ schreibt unter dem angezeigten (geladenen) Schlüssel — ein abweichender
+    Feldwert legt weder Benutzer an noch verwaiste daily_notes-Zeilen."""
+    from db_helper import get_all_users, get_daily_meta
+
+    app = app_instance
+    _seed(app, projects=("A",), users=("Hans",))
+    app.name_entry.set("Hans")
+    app._on_name_selected()
+    app._set_project("A")
+    app._load_note()
+    users_before = get_all_users(app.db_conn, include_archived=True)
+    app.name_entry.set("hans")  # früher: getippt, nie übernommen
+    app.project_entry.set("Geist")
+    app._transferred_var.set(True)
+    app._on_transferred_toggled()
+    assert get_all_users(app.db_conn, include_archived=True) == users_before
+    projects = {row[0] for row in app.db_conn.execute("SELECT project FROM daily_notes")}
+    assert projects == {"A"}
+    assert get_daily_meta(app.db_conn, "Hans", "A", app._selected_date_iso())["transferred"]
+
+
+def test_exit_mini_mode_never_invents_project(app_instance):
+    app = app_instance
+    _seed(app, projects=("Echt",))
+    app._set_project("Echt")
+    app._enter_mini_mode()
+    app._mini_project_combo.set("")
+    app._exit_mini_mode()
+    assert app.project_entry.get() == "Echt"
+
+
+def test_select_defaults_picks_existing_entries(app_instance):
+    """Fehlen Standard-Benutzer/-Projekt in der DB, wird das erste Bestehende
+    gewählt statt ein Name erfunden (und angelegt)."""
+    from db_helper import get_all_projects, get_all_users
+
+    app = app_instance
+    _seed(app, projects=("Erstes",), users=("Anna",))
+    app.config.update(default_user="Niemand", default_project="Weg", last_project="")
+    app._select_defaults()
+    assert app.name_entry.get() in get_all_users(app.db_conn)
+    assert app.project_entry.get() in get_all_projects(app.db_conn)
+    assert "Niemand" not in get_all_users(app.db_conn, include_archived=True)
+    assert "Weg" not in get_all_projects(app.db_conn, include_archived=True)
+
+
+def test_hide_last_visible_project_refused(app_instance):
+    from db_helper import get_all_projects
+
+    app = app_instance
+    assert get_all_projects(app.db_conn) == ["1"]
+    app._hide_project("1")
+    assert get_all_projects(app.db_conn) == ["1"]
+
+
+def test_rename_to_case_variant_merges_into_existing(app_instance, monkeypatch):
+    """„Kundee" → „kunde" bei bestehendem „Kunde": zusammenführen statt Case-Duplikat."""
+    from tkinter.ttk import Combobox
+
+    from db_helper import get_all_projects
+
+    _patch_messageboxes(monkeypatch)
+    app = app_instance
+    _seed(app, projects=("Kunde", "Kundee"))
+    app._rename_project_dialog("Kundee")
+    win = _find_editor(app)
+    combo = next(w for w in win.winfo_children() if isinstance(w, Combobox))
+    combo.set("kunde")
+    _invoke_editor_button(win, "Umbenennen")
+    projects = get_all_projects(app.db_conn, include_archived=True)
+    assert "Kunde" in projects
+    assert "kunde" not in projects and "Kundee" not in projects

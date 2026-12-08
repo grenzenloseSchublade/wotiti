@@ -321,14 +321,15 @@ class SettingsDialog:
         user_frame = _section("Erfassung", "Benutzer & Projekt")
 
         Label(user_frame, text="Standard-Benutzer:", **lbl).grid(row=0, column=0, sticky="w", pady=2)
-        default_user_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=24)
+        # readonly: nur bestehende Benutzer/Projekte wählbar (kein Freitext).
+        default_user_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=24, state="readonly")
         default_user_var.grid(row=0, column=1, padx=5, pady=2, sticky="w")
         if self.app.db_conn:
             default_user_var["values"] = get_all_users(self.app.db_conn)
         default_user_var.set(self.app.config.get("default_user", ""))
 
         Label(user_frame, text="Standard-Projekt:", **lbl).grid(row=1, column=0, sticky="w", pady=2)
-        default_proj_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=24)
+        default_proj_var = Combobox(user_frame, font=("MS Sans Serif", 10), width=24, state="readonly")
         default_proj_var.grid(row=1, column=1, padx=5, pady=2, sticky="w")
 
         def _project_choices():
@@ -965,11 +966,6 @@ class SettingsDialog:
         _show_page()
 
         def _save():
-            # Lazy-Import: app.py importiert dieses Modul auf Modulebene —
-            # ein Modul-Import von app hier wäre zirkulär (gleiches Muster
-            # wie die filedialog-Importe in den Nachbar-Closures).
-            from app import NEW_PROJECT_LABEL
-
             new_db = db_var.get().strip()
             new_port = port_var.get().strip()
             # Phase 2.1: Bei laufender Session/Pause DB-Pfad-Wechsel hart ablehnen.
@@ -1106,11 +1102,7 @@ class SettingsDialog:
                 **self.app.config,
                 "database_path": new_db if new_db else self.app._db_path,
                 "default_user": default_user_var.get().strip() or self.app.config.get("default_user") or "Benutzer",
-                "default_project": (
-                    dp
-                    if (dp := default_proj_var.get().strip()) and dp not in (NEW_PROJECT_LABEL, LAST_PROJECT_LABEL)
-                    else ""
-                ),
+                "default_project": (dp if (dp := default_proj_var.get().strip()) and dp != LAST_PROJECT_LABEL else ""),
                 "dashboard_port": int(new_port),
                 "theme": theme_var.get(),
                 "pomodoro_enabled": bool(pomodoro_enabled_var.get()),
@@ -1146,6 +1138,11 @@ class SettingsDialog:
             if autostart_changed and not set_autostart(bool(autostart_var.get())):
                 self.app.write("Autostart konnte nicht geändert werden — Details im Log.", error=True)
             prev_port = int(self.app.config.get("dashboard_port", 8052))
+            # Vor dem Überschreiben von app.config merken: die Hauptauswahl
+            # wird unten nur bei GEÄNDERTEN Standards neu gesetzt.
+            defaults_changed = any(
+                (new_config.get(k) or "") != (self.app.config.get(k) or "") for k in ("default_user", "default_project")
+            )
             # Getippte, ungespeicherte Notiz sichern, bevor ein DB-Wechsel sie
             # in die NEUE Datenbank schreiben würde.
             self.app._flush_pending_note()
@@ -1196,17 +1193,21 @@ class SettingsDialog:
 
             self.app._combobox_dirty = True
             self.app._refresh_comboboxes(force=True)
-            # Auswahl NUR ohne laufende Session/Pause umstellen: Pause/Stop
-            # arbeiten über die Comboboxen — ein stilles Umschalten auf die
-            # Defaults würde sie vom laufenden (Benutzer, Projekt)-Paar
-            # wegdrehen und die Session verwaisen lassen.
-            if not any(self.app.session_active.values()) and not self.app._break_active:
-                self.app.name_entry.set(new_config["default_user"])
-                self.app._set_project(self.app._startup_project())
+            # Auswahl nur umstellen, wenn sich die Standards (oder die DB)
+            # geändert haben — sonst setzte jedes Speichern die gerade
+            # gewählte Auswahl zurück. Und NUR ohne laufende Session/Pause:
+            # Pause/Stop arbeiten über die Comboboxen — ein stilles Umschalten
+            # würde sie vom laufenden (Benutzer, Projekt)-Paar wegdrehen.
+            if (
+                (defaults_changed or db_changed)
+                and not any(self.app.session_active.values())
+                and not self.app._break_active
+            ):
+                self.app._select_defaults()
             # Nach DB-Wechsel auf den jüngsten Tag mit Daten springen, damit die
             # neue Datenbank sofort sichtbar geladen ist (nicht auf einem leeren Tag).
             if db_changed:
-                self.app._jump_to_latest_data_date(new_config["default_user"])
+                self.app._jump_to_latest_data_date(self.app.name_entry.get().strip())
             self.app._force_date_refresh()
 
             # Nur melden, wenn der Port wirklich geändert wurde — _stats_port

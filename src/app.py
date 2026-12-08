@@ -92,6 +92,7 @@ from transfer_view import AiTextDialog, TransferDialog, transfer_rows
 from ui_widgets import (  # noqa: F401  (Re-Export für bestehende Importe)
     WEEK_PROJECT_COLORS,
     _ToolTip,
+    bind_type_ahead,
     bind_word_navigation,
     project_color,
     resolve_project_color,
@@ -119,10 +120,10 @@ from week_view import WeekView
 
 logger = logging.getLogger(__name__)
 
-# Sentinel-Eintrag in der Projekt-Combobox, der den "Neues Projekt"-Dialog öffnet.
-# So ist das Anlegen eines Projekts direkt im Dropdown sichtbar/auffindbar.
-# Bewusst nur Standard-Zeichen (kein Emoji).
-NEW_PROJECT_LABEL = "+ Neues Projekt ..."
+# Erlaubte Zeichen für neu angelegte Benutzer-/Projektnamen (\w = auch
+# Unicode-Buchstaben wie Umlaute). Projekt-/Benutzerauswahl ist eine reine
+# Dropdown-Liste (readonly) — Neues entsteht nur über die Anlegen-Dialoge.
+NAME_PATTERN = re.compile(r"^[\w\-\s]+$")
 
 # Standby-Erkennung: Klafft zwischen zwei Timer-Ticks die Wanduhr um mehr als
 # diese Spanne weiter auseinander als die Monotonic-Uhr, war das System im
@@ -428,10 +429,15 @@ class App:
         # Name label and combobox
         self.name_label = Label(self.entry_frame, text="Benutzer:", **label_config)
         self.name_label.grid(row=0, column=0, pady=5, padx=3, sticky="w")
-        self.name_entry = Combobox(self.entry_frame, font=("MS Sans Serif", 10), width=14)
+        # readonly = Dropdown-Liste (Win32-Richtlinie für eine feste Auswahl):
+        # kein Freitext, der nie übernommen, aber teils gelesen würde. Neue
+        # Benutzer über Rechtsklick bzw. Datei → »Neuer Benutzer...«.
+        self.name_entry = Combobox(self.entry_frame, font=("MS Sans Serif", 10), width=14, state="readonly")
         self.name_entry.grid(row=0, column=1, pady=5, padx=3, sticky="ew")
         self.name_entry.set("Hans")
         self.name_entry.bind("<<ComboboxSelected>>", self._on_name_selected)
+        self.name_entry.bind("<Button-3>", self._show_user_menu)
+        bind_type_ahead(self.name_entry, self._on_name_selected)
 
         # Datum: Label + Tag-Stepper (<) Eingabe (>) in einem Sub-Frame, damit die
         # drei Elemente zusammen bleiben und die Spaltenaufteilung unverändert ist.
@@ -466,18 +472,31 @@ class App:
         # früheren Kopfzeile wurde es als schmalste Spalte abgeschnitten.
         self.project_label = Label(self.entry_frame, text="Projekt:", **label_config)
         self.project_label.grid(row=1, column=0, pady=(0, 5), padx=3, sticky="w")
-        self.project_entry = Combobox(self.entry_frame, font=("MS Sans Serif", 10), width=14)
-        self.project_entry.grid(row=1, column=1, columnspan=3, pady=(0, 5), padx=3, sticky="ew")
+        # Combobox + »Neu...« teilen sich die Spalten 1–3 in einem Sub-Frame —
+        # das Raster der Zeile (Spalte 4 = »+ Eintrag«) bleibt unverändert.
+        project_cell = Frame(self.entry_frame, bg="#C0C0C0")
+        project_cell.grid(row=1, column=1, columnspan=3, pady=(0, 5), padx=3, sticky="ew")
+        # readonly = Dropdown-Liste: nur bestehende, sichtbare Projekte; Tippen
+        # springt per Anfangsbuchstabe (bind_type_ahead) statt Freitext.
+        self.project_entry = Combobox(project_cell, font=("MS Sans Serif", 10), width=14, state="readonly")
+        self.project_entry.pack(side="left", fill="x", expand=True)
         self.project_entry.set("1")
         self._last_valid_project = "1"
         self.project_entry.bind("<<ComboboxSelected>>", self._on_project_selected)
+        bind_type_ahead(self.project_entry, self._on_project_selected)
         # Rechtsklick = Projekt-Aktionen (Umbenennen/Zusammenführen, Ausblenden,
         # Neu) — Explorer-Konvention, statt tief in den Einstellungen.
         self.project_entry.bind("<Button-3>", self._show_project_menu)
         _ToolTip(
             self.project_entry,
-            "Projekt wählen · läuft eine Session, wird direkt umgeschaltet · Rechtsklick: umbenennen, ausblenden",
+            "Projekt wählen (Anfangsbuchstabe tippen springt) · läuft eine Session, wird direkt umgeschaltet"
+            " · Rechtsklick: umbenennen, ausblenden",
         )
+        # Anlegen per eigenem Button statt Sentinel-Eintrag in der Liste
+        # (Win32: aus einer Listenauswahl keine Dialoge öffnen).
+        self.new_project_button = Button(project_cell, text="Neu...", command=self._add_project_dialog, **button_config)
+        self.new_project_button.pack(side="left", padx=(3, 0))
+        _ToolTip(self.new_project_button, "Neues Projekt anlegen")
 
         # "+ Eintrag": legt eine Session für das gewählte Datum nachträglich an
         # (vergessener Start/Stop). Für Zukunftsdaten ausgeblendet. Steht in
@@ -835,7 +854,6 @@ class App:
                 if stale_count:
                     logger.info("Bereinigt: %d verwaiste Session(s) geschlossen.", stale_count)
                 self._report_stale_sessions(stale_count, last_seen)
-                default_user = self.config.get("default_user", "Hans")
                 migrate_legacy_user_tables(self.db_conn)
                 migrate_projects_to_table(self.db_conn)
                 migrate_repair_dates(self.db_conn)
@@ -852,24 +870,7 @@ class App:
                     is None
                 ):
                     self.write("Tägliches Datenbank-Backup fehlgeschlagen — Details im Log.", error=True)
-                # Archivierten Default-Benutzer respektieren: nicht still
-                # reaktivieren, sondern auf den ersten aktiven ausweichen.
-                active_users = get_all_users(self.db_conn)
-                archived_users = set(get_all_users(self.db_conn, include_archived=True)) - set(active_users)
-                if default_user in archived_users:
-                    fallback = active_users[0] if active_users else default_user
-                    logger.info("Default-Benutzer '%s' ist archiviert — verwende '%s'.", default_user, fallback)
-                    default_user = fallback
-                check_user(self.db_conn, default_user)
-                self._refresh_comboboxes(force=True)
-                self.name_entry.set(default_user)
-                default_project = self._startup_project()
-                # App-Default analog zum Default-Benutzer OHNE Rückfrage seeden:
-                # bei frischer DB liefe der erste Start-Klick sonst in die
-                # »Neu anlegen?«-Rückfrage von _resolve_typed_name — die gilt
-                # nur für vom Nutzer getippte Namen, nicht für interne Defaults.
-                check_project(self.db_conn, default_project)
-                self._set_project(default_project)
+                self._select_defaults()
                 self.update_db_content()
                 self._load_note()
         except Exception as e:
@@ -946,7 +947,13 @@ class App:
         """
         widget = event.widget
         try:
-            if widget is not None and widget.winfo_class() in ("Entry", "TEntry", "Text", "TCombobox", "Spinbox"):
+            # readonly-Combobox (Projekt/Benutzer) ist eine reine Auswahlliste
+            # ohne Textbearbeitung — dort gelten die Shortcuts.
+            if (
+                widget is not None
+                and widget.winfo_class() in ("Entry", "TEntry", "Text", "TCombobox", "Spinbox")
+                and not (widget.winfo_class() == "TCombobox" and widget.instate(["readonly"]))
+            ):
                 return None
             if self.master.grab_current() is not None:
                 return None
@@ -964,15 +971,44 @@ class App:
 
     def _startup_project(self) -> str:
         """Projekt für Start/DB-Wechsel: festes Standard-Projekt, sonst das
-        zuletzt genutzte (falls noch vorhanden), sonst das erste der Liste."""
-        fixed = str(self.config.get("default_project") or "").strip()
-        if fixed:
-            return fixed
+        zuletzt genutzte — jeweils nur, wenn es in der DB sichtbar existiert —,
+        sonst das erste der Liste; "1" nur für eine projektlose Datenbank."""
         projects = get_all_projects(self.db_conn) if self.db_conn else []
-        last = str(self.config.get("last_project") or "").strip()
-        if last and last in projects:
-            return last
+        for key in ("default_project", "last_project"):
+            name = str(self.config.get(key) or "").strip()
+            if name and name in projects:
+                return name
         return projects[0] if projects else "1"
+
+    def _startup_user(self) -> str:
+        """Benutzer für Start/DB-Wechsel: Standard-Benutzer, wenn er sichtbar
+        existiert, sonst der erste aktive; nur ohne aktive Benutzer der
+        Standard-Name selbst (wird dann angelegt)."""
+        users = get_all_users(self.db_conn) if self.db_conn else []
+        default_user = str(self.config.get("default_user") or "").strip()
+        if default_user and default_user in users:
+            return default_user
+        if users:
+            if default_user:
+                logger.info("Standard-Benutzer '%s' nicht verfügbar — verwende '%s'.", default_user, users[0])
+            return users[0]
+        return default_user or "Benutzer"
+
+    def _select_defaults(self) -> None:
+        """Benutzer + Projekt auf die Standardwerte stellen (Start, DB-Wechsel,
+        geänderte Standards). Wählt nur Bestehendes — angelegt wird einzig
+        bei einer Datenbank ohne (aktive) Benutzer bzw. Projekte."""
+        if not self.db_conn:
+            return
+        user = self._startup_user()
+        project = self._startup_project()
+        if user not in get_all_users(self.db_conn, include_archived=True):
+            check_user(self.db_conn, user)
+        if project not in get_all_projects(self.db_conn, include_archived=True):
+            check_project(self.db_conn, project)
+        self._refresh_comboboxes(force=True)
+        self.name_entry.set(user)
+        self._set_project(project)
 
     def _remember_last_project(self, project: str) -> None:
         if project and self.config.get("last_project") != project:
@@ -985,7 +1021,7 @@ class App:
         if self._break_active:
             self._flash_status("Während einer Pause kein Projektwechsel.", ms=4000)
             return
-        values = [v for v in self.project_entry["values"] if v != NEW_PROJECT_LABEL]
+        values = list(self._cached_projects)
         if not 1 <= n <= len(values):
             self._flash_status(f"Kein Projekt Nr. {n} in der Liste.", ms=4000)
             return
@@ -1266,6 +1302,9 @@ class App:
         menubar = Menu(master)
 
         file_menu = Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Neues Projekt...", command=self._add_project_dialog)
+        file_menu.add_command(label="Neuer Benutzer...", command=self._add_user_dialog)
+        file_menu.add_separator()
         file_menu.add_command(label="Datenbank laden…", command=self._menu_load_database)
         file_menu.add_separator()
         file_menu.add_command(label="Beenden", command=self._on_closing)
@@ -1507,9 +1546,10 @@ class App:
         )
         self._mini_break_label.grid(row=1, column=1, padx=2, pady=2, sticky="w")
 
-        self._mini_project_combo = Combobox(self._mini_frame, font=("MS Sans Serif", 9), width=7)
+        self._mini_project_combo = Combobox(self._mini_frame, font=("MS Sans Serif", 9), width=7, state="readonly")
         self._mini_project_combo.grid(row=1, column=2, columnspan=2, padx=4, pady=2, sticky="ew")
         self._mini_project_combo.bind("<<ComboboxSelected>>", self._on_mini_project_selected)
+        bind_type_ahead(self._mini_project_combo, self._on_mini_project_selected)
 
         self._mini_frame.grid_columnconfigure(0, weight=1)
         self._mini_frame.grid_columnconfigure(1, weight=0)
@@ -1563,9 +1603,7 @@ class App:
         self._full_geometry = self.master.geometry()
 
         # Sync project values, timer, break, and button states from main to mini
-        # Ohne den "+ Neues Projekt …"-Sentinel: der Mini-Modus hat keinen
-        # Handler dafür (kein <<ComboboxSelected>>-Dialog wie im Hauptfenster).
-        self._mini_project_combo["values"] = [v for v in self.project_entry["values"] if v != NEW_PROJECT_LABEL]
+        self._mini_project_combo["values"] = list(self._cached_projects)
         self._mini_project_combo.set(self.project_entry.get().strip())
         self._mini_timer_label.configure(text=self.timer_time_label.cget("text"))
         self._mini_break_label.configure(text=self.break_time_label.cget("text"))
@@ -1600,14 +1638,14 @@ class App:
         # Sync project selection back from mini to main — und Notiz/✓/Timer
         # für das ggf. gewechselte Projekt nachladen (sonst zeigte das
         # Notizfeld weiter das alte Projekt).
+        # Leer (z. B. Liste beim Betreten leer) → Hauptauswahl unverändert
+        # lassen, nie einen Namen erfinden.
         mini_project = self._mini_project_combo.get().strip()
         if mini_project and mini_project != self._last_valid_project:
             self._flush_pending_note()
             self._set_project(mini_project)
             self._load_note()
             self._refresh_duration_display()
-        else:
-            self._set_project(mini_project)
 
         # Hide mini first, then restore main — avoids WM focus confusion.
         self._mini_toplevel.withdraw()
@@ -1646,26 +1684,20 @@ class App:
             self.name_entry["values"] = users
         if projects != self._cached_projects:
             self._cached_projects = projects
-            # Sentinel voranstellen, damit "Neues Projekt anlegen" direkt im
-            # Dropdown auffindbar ist (siehe _on_project_selected).
-            self.project_entry["values"] = [NEW_PROJECT_LABEL, *projects]
+            self.project_entry["values"] = projects
             if self._mini_toplevel:
                 self._mini_project_combo["values"] = projects
         self._combobox_dirty = False
 
     def _on_project_selected(self, _event=None):
-        """Reagiert auf eine Auswahl in der Projekt-Combobox.
+        """Reagiert auf eine Auswahl in der Projekt-Combobox (Maus oder Schnellwahl).
 
-        Wird der Sentinel-Eintrag gewählt, öffnet sich der "Neues Projekt"-Dialog;
-        die vorherige Auswahl wird vorab gemerkt und bei Abbruch wiederhergestellt.
         Läuft gerade eine Session, wird nahtlos umgeschaltet (alte stoppen, neue
         starten) — wie bei Toggl: ein Klick statt Stop → Auswahl → Start.
         """
-        if self.project_entry.get() == NEW_PROJECT_LABEL:
-            self.project_entry.set(self._last_valid_project)
-            self._add_project_dialog()
-            return
         new_project = self.project_entry.get().strip()
+        if not new_project:
+            return
         running = self._running_project() if self.timer_running and not self._break_active else None
         if running and new_project != running:
             self._switch_running_project(running, new_project)
@@ -1685,8 +1717,8 @@ class App:
     def _running_project(self) -> str | None:
         """Projekt der laufenden Session des aktuellen Benutzers (aus session_active).
 
-        Maßgeblich für Umschalten/Stoppen — NICHT ``_last_valid_project``: ein im
-        Leerlauf frei getippter Projektname aktualisiert jenen Merker nicht.
+        Maßgeblich für Umschalten/Stoppen — NICHT ``_last_valid_project`` (der
+        Merker folgt der Auswahl, nicht der laufenden Session).
         """
         name = self._get_name_silent()
         for (n, p), active in self.session_active.items():
@@ -1782,13 +1814,54 @@ class App:
         self._flush_pending_note()
         self._force_date_refresh()
 
-    def _add_project_dialog(self):
-        """Kleiner Dialog zum Anlegen eines neuen Projekts (ohne Session-Start)."""
-        if not self.db_conn:
-            self.write("Keine Datenbankverbindung.", error=True)
-            return
+    def _validate_new_name(self, raw: str, kind: str, parent) -> tuple[str | None, bool]:
+        """Zentrale Prüfung eines NEU anzulegenden Benutzer-/Projektnamens.
+
+        Getrimmt, nicht leer, nur ``NAME_PATTERN``-Zeichen — und kein
+        Case-Duplikat eines bestehenden (auch ausgeblendeten) Eintrags:
+        ``check_user``/``check_project`` vergleichen case-sensitiv, „kunde"
+        neben „Kunde" verteilte die Zeiten still auf zwei Einträge.
+
+        Rückgabe ``(name, existed)``: ``name=None`` → abgelehnt (Hinweis wurde
+        gezeigt); ``existed=True`` → ein ausgeblendeter Eintrag gleichen
+        Namens wurde auf Wunsch wieder eingeblendet (nicht neu anlegen).
+        """
+        label = "Benutzer" if kind == "user" else "Projekt"
+        name = (raw or "").strip()
+        if not name:
+            messagebox.showwarning("Fehler", f"{label}name darf nicht leer sein.", parent=parent)
+            return None, False
+        if not NAME_PATTERN.match(name):
+            messagebox.showwarning(
+                "Ungültiger Name", "Name darf nur Buchstaben, Zahlen, Leerzeichen, - und _ enthalten.", parent=parent
+            )
+            return None, False
+        getter = get_all_users if kind == "user" else get_all_projects
+        active = getter(self.db_conn)
+        match = next((e for e in getter(self.db_conn, include_archived=True) if e.casefold() == name.casefold()), None)
+        if match is None:
+            return name, False
+        if match in active:
+            messagebox.showwarning("Bereits vorhanden", f"{label} »{match}« gibt es bereits.", parent=parent)
+            return None, False
+        if not messagebox.askyesno(
+            "Ausgeblendet",
+            f"{label} »{match}« gibt es bereits, ist aber ausgeblendet.\n\nWieder einblenden?",
+            parent=parent,
+        ):
+            return None, False
+        if not set_archived(self.db_conn, kind, match, False):
+            messagebox.showerror("Fehler", f"{label} konnte nicht eingeblendet werden.", parent=parent)
+            return None, False
+        return match, True
+
+    def _name_dialog(self, title: str, prompt: str, on_ok) -> None:
+        """Kleiner Eingabedialog (Name + Anlegen/Abbrechen) für neue Einträge.
+
+        ``on_ok(raw, win)`` prüft/legt an und schließt den Dialog selbst.
+        """
         win = Toplevel(self.master)
-        win.title("Neues Projekt")
+        win.title(title)
         win.configure(bg="#C0C0C0")
         # Unsichtbar aufbauen: _fit_and_center zeigt den Dialog erst fertig
         # zentriert — sonst blitzt er leer an der WM-Standardposition auf.
@@ -1798,34 +1871,13 @@ class App:
         lbl_cfg = {"bg": "#C0C0C0", "fg": "black", "font": ("MS Sans Serif", 10)}
         btn_cfg = {"bg": "#D4D0C8", "fg": "black", "font": ("MS Sans Serif", 10), "relief": "raised", "borderwidth": 2}
 
-        Label(win, text="Projektname:", **lbl_cfg).pack(pady=(14, 4), padx=12, anchor="w")
+        Label(win, text=prompt, **lbl_cfg).pack(pady=(14, 4), padx=12, anchor="w")
         name_entry = Entry(win, bg="#FFFFFF", fg="black", font=("MS Sans Serif", 10), relief="sunken", borderwidth=2)
         name_entry.pack(fill="x", padx=12)
         name_entry.focus_set()
 
         def _create():
-            project = name_entry.get().strip()
-            if not project:
-                messagebox.showwarning("Fehler", "Projektname darf nicht leer sein.", parent=win)
-                return
-            if project == NEW_PROJECT_LABEL or not re.match(r"^[\w\-\s]+$", project):
-                messagebox.showwarning(
-                    "Ungültiger Name",
-                    "Name darf nur Buchstaben, Zahlen, Leerzeichen, - und _ enthalten.",
-                    parent=win,
-                )
-                return
-            if check_project(self.db_conn, project) is None:
-                messagebox.showerror("Fehler", "Projekt konnte nicht angelegt werden.", parent=win)
-                return
-            self.write(f"Projekt angelegt: {project}")
-            self._combobox_dirty = True
-            self._refresh_comboboxes(force=True)
-            win.destroy()
-            # Wie eine normale Auswahl behandeln: Notiz/Timer nachladen bzw.
-            # eine laufende Session direkt auf das neue Projekt umschalten.
-            self.project_entry.set(project)
-            self._on_project_selected()
+            on_ok(name_entry.get(), win)
 
         btn_frame = Frame(win, bg="#C0C0C0")
         btn_frame.pack(pady=12)
@@ -1837,6 +1889,77 @@ class App:
         win.bind("<Return>", lambda e: self._on_dialog_return(e, _create))
         # NACH dem Inhaltsaufbau: Größe an Inhalt anpassen + zentrieren.
         self._fit_and_center(win, min_w=360)
+
+    def _add_project_dialog(self):
+        """Kleiner Dialog zum Anlegen eines neuen Projekts (ohne Session-Start)."""
+        if not self.db_conn:
+            self.write("Keine Datenbankverbindung.", error=True)
+            return
+
+        def _ok(raw, win):
+            project, existed = self._validate_new_name(raw, "project", win)
+            if project is None:
+                return
+            if not existed and check_project(self.db_conn, project) is None:
+                messagebox.showerror("Fehler", "Projekt konnte nicht angelegt werden.", parent=win)
+                return
+            self.write(f"Projekt wieder eingeblendet: {project}" if existed else f"Projekt angelegt: {project}")
+            self._combobox_dirty = True
+            self._refresh_comboboxes(force=True)
+            win.destroy()
+            # Während einer Pause hängt deren Wiederaufnahme am Projekt —
+            # dann nur anlegen, nicht umschalten.
+            if self._break_active:
+                return
+            # Wie eine normale Auswahl behandeln: Notiz/Timer nachladen bzw.
+            # eine laufende Session direkt auf das neue Projekt umschalten.
+            if self._mini_mode and self._mini_project_combo is not None:
+                self._mini_project_combo.set(project)
+                self._on_mini_project_selected()
+            else:
+                self.project_entry.set(project)
+                self._on_project_selected()
+
+        self._name_dialog("Neues Projekt", "Projektname:", _ok)
+
+    def _add_user_dialog(self):
+        """Kleiner Dialog zum Anlegen eines neuen Benutzers (analog Projekt)."""
+        if not self.db_conn:
+            self.write("Keine Datenbankverbindung.", error=True)
+            return
+
+        def _ok(raw, win):
+            user, existed = self._validate_new_name(raw, "user", win)
+            if user is None:
+                return
+            if not existed and check_user(self.db_conn, user) is None:
+                messagebox.showerror("Fehler", "Benutzer konnte nicht angelegt werden.", parent=win)
+                return
+            self.write(f"Benutzer wieder eingeblendet: {user}" if existed else f"Benutzer angelegt: {user}")
+            self._combobox_dirty = True
+            self._refresh_comboboxes(force=True)
+            win.destroy()
+            # Laufende Session/Pause hängt am (Benutzer, Projekt)-Paar — dann
+            # nur anlegen; die Auswahl ist ohnehin gesperrt.
+            if any(self.session_active.values()) or self._break_active:
+                return
+            self.name_entry.set(user)
+            self._on_name_selected()
+
+        self._name_dialog("Neuer Benutzer", "Benutzername:", _ok)
+
+    def _show_user_menu(self, event=None) -> str:
+        """Kontextmenü am Benutzerfeld: Neuer Benutzer."""
+        menu = Menu(self.master, tearoff=0)
+        menu.bind("<Unmap>", lambda _e: menu.after_idle(menu.destroy))
+        menu.add_command(label="Neuer Benutzer...", command=self._add_user_dialog)
+        x = event.x_root if event is not None else self.name_entry.winfo_rootx()
+        y = event.y_root if event is not None else self.name_entry.winfo_rooty() + self.name_entry.winfo_height()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+        return "break"
 
     # ----- Projekt-Aktionen (Rechtsklick auf das Projektfeld) -----
     def _show_project_menu(self, event=None) -> str:
@@ -1885,13 +2008,17 @@ class App:
         if self._project_is_running(project):
             self.write("Projekt hat eine laufende Session oder Pause — zuerst stoppen.", error=True)
             return
+        remaining = [p for p in get_all_projects(self.db_conn) if p != project]
+        if not remaining:
+            # Sonst bliebe die Auswahlliste leer (und es müsste ein Name erfunden werden).
+            self.write("Das letzte sichtbare Projekt kann nicht ausgeblendet werden.", error=True)
+            return
         if not set_archived(self.db_conn, "project", project, True):
             self.write("Projekt konnte nicht ausgeblendet werden.", error=True)
             return
         self._combobox_dirty = True
         self._refresh_comboboxes(force=True)
-        remaining = [p for p in self._cached_projects if p != project]
-        self.project_entry.set(remaining[0] if remaining else "1")
+        self.project_entry.set(remaining[0])
         self._on_project_selected()
         self._flash_status(
             f"Projekt »{project}« ausgeblendet (Einstellungen → Verwaltung blendet es wieder ein).",
@@ -1947,12 +2074,18 @@ class App:
             if not new or new == old:
                 win.destroy()
                 return
-            if new == NEW_PROJECT_LABEL or not re.match(r"^[\w\-\s]+$", new):
+            if not NAME_PATTERN.match(new):
                 messagebox.showwarning(
                     "Ungültiger Name", "Name darf nur Buchstaben, Zahlen, Leerzeichen, - und _ enthalten.", parent=win
                 )
                 return
             existing = get_all_projects(self.db_conn, include_archived=True)
+            # Nur Groß-/Kleinschreibung weicht von einem ANDEREN Projekt ab
+            # („kunde" bei bestehendem „Kunde")? Dann ist dieses gemeint —
+            # zusammenführen statt ein Case-Duplikat anzulegen.
+            case_match = next((e for e in existing if e != old and e.casefold() == new.casefold()), None)
+            if case_match is not None:
+                new = case_match
             if new in existing and not messagebox.askyesno(
                 "Projekte zusammenführen",
                 f"»{new}« existiert bereits.\n\nAlle Zeiten und Notizen von »{old}« zu »{new}« verschieben "
@@ -2101,8 +2234,10 @@ class App:
             self._mini_pause_btn.config(state="disabled", bg="#A9A9A9", text="\u25ae\u25ae")
             self._mini_stop_btn.config(state="disabled", bg="#A9A9A9")
             self._mini_project_combo.config(state="readonly")
-        self.project_entry.config(state="normal")
-        self.name_entry.config(state="normal")
+        # Immer readonly (Dropdown-Liste), nie frei tippbar — siehe __init__.
+        self.project_entry.config(state="readonly")
+        self.name_entry.config(state="readonly")
+        self.new_project_button.config(state="normal")
 
     def _set_button_state_running(self):
         """Set buttons to running state: Start disabled, Pause+Stop enabled."""
@@ -2116,10 +2251,10 @@ class App:
             self._mini_pause_btn.config(state="normal", bg="#D4D0C8", text="\u25ae\u25ae")
             self._mini_stop_btn.config(state="normal", bg="#D4D0C8")
             self._mini_project_combo.config(state="readonly")
-        # readonly statt disabled: Projekt bleibt WÄHLBAR (Auswahl schaltet die
-        # laufende Session um, siehe _on_project_selected), aber nicht frei
-        # tippbar — ein getippter Name würde das aktive Paar verfälschen.
+        # readonly: Projekt bleibt WÄHLBAR (Auswahl schaltet die laufende
+        # Session um, siehe _on_project_selected).
         self.project_entry.config(state="readonly")
+        self.new_project_button.config(state="normal")
         # Benutzerwechsel während laufender Session sperren — Pause/Stop würden
         # sonst auf das falsche (Name, Projekt)-Paar wirken.
         self.name_entry.config(state="disabled")
@@ -2138,6 +2273,7 @@ class App:
             self._mini_project_combo.config(state="disabled")
         self.project_entry.config(state="disabled")
         self.name_entry.config(state="disabled")
+        self.new_project_button.config(state="disabled")
 
     def _warn_no_database(self) -> None:
         """Sichtbarer Hinweis im Start-ohne-DB-Modus statt stummem Abbruch.
@@ -2182,8 +2318,7 @@ class App:
                 # _is_viewing_today-Gate im Timer-Tick griffe jede Sekunde).
                 self._jump_view_to_today()
                 self.session_active[(name, project)] = True
-                # Merker synchron halten — ein getippter (statt gewählter)
-                # Projektname aktualisiert ihn sonst nicht.
+                # Merker synchron halten (z. B. Start nach programmatischem set).
                 self._last_valid_project = project
                 self._remember_last_project(project)
                 self.timer_running = True
@@ -2577,10 +2712,7 @@ class App:
 
     def update_duration(self):
         if self.db_conn:
-            # Stille Getter: F5/»Neu laden« liest nur — die validierenden
-            # Getter würden für einen frisch getippten neuen Namen die
-            # »Neu anlegen?«-Rückfrage auslösen, obwohl ein Refresh nichts
-            # anlegt und die Frage beim Start ohnehin (wirksam) erneut kommt.
+            # Stille Getter: F5/»Neu laden« liest nur (keine Fehlermeldungen).
             project = self._get_project_silent()
             name = self._get_name_silent()
             if project and name:
@@ -2613,80 +2745,33 @@ class App:
     def _set_project(self, value: str) -> None:
         """Setzt das Projektfeld programmatisch und hält ``_last_valid_project`` synchron.
 
-        Verhindert, dass nach einer programmatischen Auswahl der Sentinel-Restore
-        in ``_on_project_selected`` auf einen veralteten Wert zurückfällt.
+        Ein leerer Wert ändert nichts — es wird nie ein Projektname erfunden.
         """
         value = (value or "").strip()
-        if not value or value == NEW_PROJECT_LABEL:
-            value = "1"
+        if not value:
+            return
         self.project_entry.set(value)
         self._last_valid_project = value
 
     def get_project(self):
+        """Gewähltes Projekt (readonly-Liste → immer ein bestehender Eintrag)."""
         val = self._active_project_combo().get().strip()
-        if not val or val == NEW_PROJECT_LABEL:
+        if not val:
             self.write("Projekt darf nicht leer sein.", error=True)
             return None
-        return self._resolve_typed_name(val, kind="project")
+        return val
 
     def get_name(self):
+        """Gewählter Benutzer (readonly-Liste → immer ein bestehender Eintrag)."""
         val = self.name_entry.get().strip()
         if not val:
             self.write("Name darf nicht leer sein.", error=True)
             return None
-        # Validierung ehemals im Benutzerverwaltungs-Dialog: neue Namen werden
-        # direkt über die Combobox angelegt, also greift der Check jetzt hier.
+        # Defensiv (Wert kann programmatisch, z. B. aus der Config, kommen).
         # \w statt [A-Za-z]: Unicode-Buchstaben (Umlaute etc.) sind gültig —
         # Bestandsnutzer wie "Jörg" dürfen nicht ausgesperrt werden.
-        if not re.match(r"^[\w\-\s]+$", val):
+        if not NAME_PATTERN.match(val):
             self.write("Name darf nur Buchstaben, Zahlen, Leerzeichen, - und _ enthalten.", error=True)
-            return None
-        return self._resolve_typed_name(val, kind="user")
-
-    def _resolve_typed_name(self, val: str, kind: str, entry_setter=None, parent=None) -> str | None:
-        """Fängt die Tippfehler-Falle frei getippter Namen ab (Benutzer/Projekt).
-
-        ``check_user``/``check_project`` legen unbekannte Namen kommentarlos
-        und case-sensitiv neu an — ein vertipptes „hans" statt „Hans" verteilte
-        die Zeiten still auf zwei Benutzer. Daher vor der Verwendung gegen den
-        Bestand (inkl. archivierter Einträge, sonst entstünde genau das
-        Case-Duplikat) prüfen:
-        - exakter Treffer → unverändert übernehmen;
-        - nur Case-abweichender Treffer → bestehenden Namen verwenden
-          (Hinweis in der Konsole, Eingabefeld wird korrigiert);
-        - komplett unbekannt → Rückfrage, ob wirklich neu angelegt werden soll
-          (das eigentliche Anlegen passiert erst in der DB-Schicht beim Start).
-
-        ``entry_setter``: korrigiert bei Case-Treffer ein fremdes Eingabefeld
-        (z. B. die Projekt-Combobox des Nachtrags-Dialogs) statt der
-        Hauptfenster-Felder. ``parent``: Dialog-Parent für die Rückfrage —
-        nötig, wenn ein modaler Dialog (grab) gerade die Tastatur besitzt.
-        """
-        if not self.db_conn:
-            return val
-        if kind == "user":
-            existing = get_all_users(self.db_conn, include_archived=True)
-            label = "Benutzer"
-        else:
-            existing = get_all_projects(self.db_conn, include_archived=True)
-            label = "Projekt"
-        if val in existing:
-            return val
-        match = next((e for e in existing if e.lower() == val.lower()), None)
-        if match is not None:
-            self.write(f"{label} »{match}« aus dem Bestand übernommen (Eingabe war »{val}«).")
-            if entry_setter is not None:
-                entry_setter(match)
-            elif kind == "user":
-                self.name_entry.set(match)
-            else:
-                self._set_project(match)
-            return match
-        if not messagebox.askyesno(
-            "Neuer Benutzer" if kind == "user" else "Neues Projekt",
-            f"{label} »{val}« ist nicht bekannt.\n\nNeu anlegen?",
-            parent=parent or self.master,
-        ):
             return None
         return val
 
@@ -3024,9 +3109,19 @@ class App:
         ).grid(row=0, column=1, padx=8, pady=4, sticky="w")
 
         Label(win, text="Projekt:", **lbl_cfg).grid(row=1, column=0, padx=8, pady=4, sticky="w")
-        proj_combo = Combobox(win, font=("MS Sans Serif", 10), width=28)
-        proj_combo["values"] = [v for v in self.project_entry["values"] if v != NEW_PROJECT_LABEL]
-        proj_combo.set(project or self._get_project_silent() or "")
+        # readonly: nur bestehende, sichtbare Projekte (kein stilles Anlegen
+        # beim Speichern); ein explizit übergebenes (ggf. ausgeblendetes)
+        # Projekt bleibt wählbar.
+        proj_combo = Combobox(win, font=("MS Sans Serif", 10), width=28, state="readonly")
+        choices = list(self._cached_projects)
+        preset = project or self._get_project_silent() or ""
+        if preset and preset not in choices:
+            if preset in get_all_projects(self.db_conn, include_archived=True):
+                choices.append(preset)
+            else:
+                preset = ""
+        proj_combo["values"] = choices
+        proj_combo.set(preset or (choices[0] if choices else ""))
         proj_combo.grid(row=1, column=1, padx=8, pady=4, sticky="ew")
 
         start_def, end_def = self._default_new_entry_times(d)
@@ -3055,7 +3150,7 @@ class App:
             note_edit.insert("1.0", note_state["loaded"])
 
         proj_combo.bind("<<ComboboxSelected>>", _load_dialog_note)
-        proj_combo.bind("<FocusOut>", _load_dialog_note, add="+")
+        bind_type_ahead(proj_combo, _load_dialog_note)
         note_edit.bind("<Return>", lambda _e: "break")
         _load_dialog_note()
 
@@ -3067,24 +3162,12 @@ class App:
 
         def _save():
             project_name = proj_combo.get().strip()
-            if not project_name or project_name == NEW_PROJECT_LABEL:
-                messagebox.showwarning("Fehler", "Projekt darf nicht leer sein.", parent=win)
-                return
-            # Tippfehler-Schutz wie im Hauptfenster: log_event → check_user/
-            # check_project legen unbekannte Namen sonst still und
-            # case-sensitiv als Duplikat an. Case-Korrektur landet in der
-            # Dialog-Combobox, die Rückfrage über dem modalen Dialog.
-            project_name = self._resolve_typed_name(
-                project_name, kind="project", entry_setter=proj_combo.set, parent=win
-            )
-            if project_name is None:
+            if not project_name:
+                messagebox.showwarning("Fehler", "Bitte ein Projekt wählen.", parent=win)
                 return
             name = self._get_name_silent()
             if not name:
                 messagebox.showwarning("Fehler", "Name muss gesetzt sein.", parent=win)
-                return
-            name = self._resolve_typed_name(name, kind="user", parent=win)
-            if name is None:
                 return
             try:
                 start_ts, stop_ts, crosses = resolve(d)
@@ -3586,9 +3669,8 @@ class App:
         self.config["database_path"] = path
         self._save_config_safe(self.config)
         self._combobox_dirty = True
-        self._refresh_comboboxes(force=True)
-        self.name_entry.set(self.config.get("default_user", "Hans"))
-        self._set_project(self._startup_project())
+        # Nur Bestehendes der neuen DB wählen (fehlt der Standard dort → erster).
+        self._select_defaults()
         self._jump_to_latest_data_date(self.name_entry.get().strip())
         self._force_date_refresh()
         self.write(f"Datenbank geladen: {path}")
@@ -3808,10 +3890,14 @@ class App:
 
         # Projekt
         Label(win, text="Projekt:", **lbl_cfg).grid(row=0, column=0, padx=8, pady=4, sticky="w")
-        proj_combo = Combobox(win, font=("MS Sans Serif", 10), width=28)
-        proj_combo["values"] = self.project_entry["values"]
+        # readonly: Umhängen nur auf bestehende, sichtbare Projekte — plus das
+        # eigene (ggf. ausgeblendete) Projekt der Session. Kein stilles Anlegen
+        # über update_event → check_project.
+        proj_combo = Combobox(win, font=("MS Sans Serif", 10), width=28, state="readonly")
+        proj_combo["values"] = list(self._cached_projects) + ([project] if project not in self._cached_projects else [])
         proj_combo.set(project)
         proj_combo.grid(row=0, column=1, padx=8, pady=4, sticky="ew")
+        bind_type_ahead(proj_combo, lambda: None)
 
         # Datum
         Label(win, text="Datum (TT-MM-JJJJ):", **lbl_cfg).grid(row=1, column=0, padx=8, pady=4, sticky="w")
@@ -3887,8 +3973,8 @@ class App:
 
         def _save():
             new_project = proj_combo.get().strip()
-            if not new_project or new_project == NEW_PROJECT_LABEL:
-                messagebox.showwarning("Fehler", "Projekt darf nicht leer sein.", parent=win)
+            if not new_project:
+                messagebox.showwarning("Fehler", "Bitte ein Projekt wählen.", parent=win)
                 return
             d_date = parse_ui_date(date_var.get())
             if d_date is None:
@@ -4552,9 +4638,7 @@ class App:
     def _get_project_silent(self):
         """Get project without validation errors (for timer updates)."""
         val = self._active_project_combo().get().strip()
-        if not val or val == NEW_PROJECT_LABEL:
-            return None
-        return val
+        return val if val else None
 
     def _get_name_silent(self):
         """Get name without validation errors (for timer updates)."""
@@ -4636,11 +4720,11 @@ class App:
         """Speichert den »übertragen«-Status (mit heutigem Datum) für Projekt + Tag."""
         if not getattr(self, "transferred_check", None) or not self.db_conn:
             return
-        name = self._get_name_silent()
-        project = self._get_project_silent()
-        date_iso = self._selected_date_iso()
-        if not name or not project or not date_iso:
+        # Unter dem Schlüssel schreiben, dessen Notiz/✓ gerade ANGEZEIGT wird
+        # (wie _flush_pending_note) — Häkchen und Notizfeld gehören zusammen.
+        if self._note_loaded_key is None:
             return
+        name, project, date_iso = self._note_loaded_key
         transferred = bool(self._transferred_var.get())
         today_iso = datetime.now().date().strftime(DATE_FORMAT)
         set_daily_transferred(self.db_conn, name, project, date_iso, transferred, today_iso)

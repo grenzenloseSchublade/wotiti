@@ -35,11 +35,10 @@ def _isolate_config_and_db(tmp_path, monkeypatch):
 def _no_blocking_askyesno(monkeypatch):
     """askyesno darf die headless Suite nie blockieren (echter Modal-Dialog!).
 
-    Seit der Tippfehler-Rückfrage in ``get_name``/``get_project`` („Benutzer X
-    neu anlegen?") würde jeder ``start_session``-Test mit frischem Namen sonst
-    auf DISPLAY=:1 ewig auf einen Klick warten. Default-Antwort „Ja" entspricht
-    dem Verhalten vor der Rückfrage; Tests, die Antworten oder Aufrufe prüfen,
-    patchen askyesno gezielt selbst und überschreiben damit diesen Default.
+    Ein vergessener Rückfrage-Dialog (Überschneidung, Folgetag, Einblenden
+    …) würde auf DISPLAY=:1 sonst ewig auf einen Klick warten. Default-Antwort
+    „Ja"; Tests, die Antworten oder Aufrufe prüfen, patchen askyesno gezielt
+    selbst und überschreiben damit diesen Default.
     """
     from tkinter import messagebox
 

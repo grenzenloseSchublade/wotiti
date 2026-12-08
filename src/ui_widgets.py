@@ -1,6 +1,7 @@
 """Kleine, wiederverwendbare UI-Bausteine (tkinter), geteilt von App und WeekView."""
 
 import contextlib
+import sys
 from tkinter import END, Label, TclError, Toplevel
 
 # Farbpalette für die Projekt-Farbcodierung in der Wochenansicht. Distinkte,
@@ -112,6 +113,50 @@ def bind_word_navigation(text_widget) -> None:
     # Bei aktivem Caps Lock liefert die A-Taste Keysym 'A' — ohne diese
     # Zusatzbindung wäre Strg+A dann wirkungslos (Tk-Idiom, vgl. tk.tcl).
     w.bind("<Control-A>", lambda e: _select_all(w))
+
+
+# Modifier-Bits im Tk-Event-State: Strg ist überall 0x4; Alt ist unter
+# Windows 0x20000 (0x8 = Mod1 ist dort NumLock — darf NICHT als Alt gelten,
+# sonst wäre die Schnellwahl bei eingeschaltetem NumLock tot), unter X11 Mod1.
+_STATE_CONTROL = 0x4
+_STATE_ALT = 0x20000 if sys.platform.startswith("win") else 0x8
+
+
+def bind_type_ahead(combo, on_select) -> None:
+    """Buchstaben-Schnellwahl für eine readonly-Combobox (Win32-Dropdown-Liste).
+
+    Ein Buchstabe/eine Ziffer wählt den nächsten Eintrag, der damit beginnt
+    (Groß-/Kleinschreibung egal; erneutes Drücken springt zyklisch zum
+    nächsten Treffer) und ruft danach ``on_select()`` — derselbe Handler wie
+    bei einer Mausauswahl. Tasten mit Strg/Alt bleiben unangetastet, damit
+    globale Shortcuts (Strg+S, Strg+1..9, Alt+Menü) weiter greifen.
+    """
+
+    def _on_key(event):
+        if event.state & (_STATE_CONTROL | _STATE_ALT):
+            return None
+        ch = event.char or ""
+        if len(ch) != 1 or not ch.isalnum():
+            return None
+        try:
+            if str(combo.cget("state")) == "disabled":
+                return None
+            values = [str(v) for v in combo.tk.splitlist(combo.cget("values"))]
+        except TclError:
+            return None
+        current = combo.get()
+        start = values.index(current) + 1 if current in values else 0
+        needle = ch.casefold()
+        for i in range(len(values)):
+            candidate = values[(start + i) % len(values)]
+            if candidate[:1].casefold() == needle:
+                if candidate != current:
+                    combo.set(candidate)
+                    on_select()
+                break
+        return "break"
+
+    combo.bind("<KeyPress>", _on_key, add="+")
 
 
 class _ToolTip:

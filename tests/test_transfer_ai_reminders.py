@@ -216,9 +216,6 @@ def test_complete_requires_key_for_anthropic(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-from app import NEW_PROJECT_LABEL  # noqa: E402
-
-
 @pytest.fixture
 def app():
     from app import App
@@ -312,7 +309,7 @@ def test_quick_select_project(app):
     check_project(app.db_conn, "Alpha")
     check_project(app.db_conn, "Beta")
     app._refresh_comboboxes(force=True)
-    values = [v for v in app.project_entry["values"] if v != NEW_PROJECT_LABEL]
+    values = list(app.project_entry["values"])
     app._quick_select_project(values.index("Beta") + 1)
     assert app.project_entry.get() == "Beta"
     app._quick_select_project(99)
@@ -326,7 +323,7 @@ def test_quick_select_switches_running_session(app):
     app._refresh_comboboxes(force=True)
     app.project_entry.set("Alpha")
     app.start_session()
-    values = [v for v in app.project_entry["values"] if v != NEW_PROJECT_LABEL]
+    values = list(app.project_entry["values"])
     app._quick_select_project(values.index("Beta") + 1)
     active = [k for k, v in app.session_active.items() if v]
     assert active == [("u2", "Beta")]
