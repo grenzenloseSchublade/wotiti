@@ -8,9 +8,11 @@ Set-Location $RepoRoot
 
 Write-Host "Syncing dependencies (stats + dev)..."
 uv sync --extra stats --extra dev
+if ($LASTEXITCODE -ne 0) { throw "uv sync fehlgeschlagen (Exit $LASTEXITCODE)" }
 
 Write-Host "Building onedir executable (using wotiti.spec)..."
 uv run pyinstaller --noconfirm wotiti.spec
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller fehlgeschlagen (Exit $LASTEXITCODE)" }
 
 Write-Host "Placing data/ next to EXE..."
 $distDir = Join-Path $RepoRoot "dist\wotiti"

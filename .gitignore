@@ -18,6 +18,7 @@ data/
 build/
 dist/
 *.spec
+!wotiti.spec
 
 # Lokale Umgebung (nicht committen)
 .env
