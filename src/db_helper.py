@@ -158,6 +158,7 @@ def create_main_table(conn: sqlite3.Connection) -> bool:
         create_projects_table(conn)
         create_daily_notes_table(conn)
         create_app_state_table(conn)
+        create_absences_table(conn)
     return success
 
 
@@ -324,6 +325,122 @@ def create_app_state_table(conn: sqlite3.Connection) -> bool:
         );
     """
     return execute_sql(conn, sql_create_app_state_table)
+
+
+# Abwesenheiten (Urlaub/Krank/Frei) je Nutzer und Tag.
+ABSENCE_KINDS = ("urlaub", "krank", "frei")
+
+
+def create_absences_table(conn: sqlite3.Connection) -> bool:
+    """Create the absences table (eine Abwesenheit je Nutzer und Tag).
+
+    ``kind``: ``urlaub`` / ``krank`` / ``frei`` (Gleitzeittag); ``fraction``
+    1.0 = ganzer, 0.5 = halber Tag. ``date`` im ISO-Format ``%Y-%m-%d``.
+    Rein additiv (``CREATE TABLE IF NOT EXISTS``) — Bestands-DBs bekommen die
+    Tabelle beim nächsten Öffnen.
+    """
+    sql_create_absences_table = """
+        CREATE TABLE IF NOT EXISTS absences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('urlaub', 'krank', 'frei')),
+            fraction REAL NOT NULL DEFAULT 1.0 CHECK(fraction IN (0.5, 1.0)),
+            note TEXT NOT NULL DEFAULT '',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (user_id, date),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+    """
+    return execute_sql(conn, sql_create_absences_table)
+
+
+def _iso(day) -> str:
+    return day if isinstance(day, str) else day.strftime(DATE_FORMAT)
+
+
+def replace_absences(
+    conn: sqlite3.Connection | None,
+    user: str,
+    dates: list,
+    values: dict[str, tuple],
+) -> bool:
+    """Setzt die Abwesenheiten für ``dates`` in EINER Transaktion.
+
+    ``values``: ``{iso: (kind, fraction[, note])}``; Tage aus ``dates`` ohne
+    Eintrag in ``values`` werden gelöscht. Bestehende Einträge werden
+    überschrieben. Gemeinsamer Kern für Eintragen, Entfernen und Rückgängig.
+    """
+    if not conn or not user:
+        return False
+    user_id = check_user(conn, user)
+    if user_id is None:
+        return False
+    try:
+        with conn:
+            cur = conn.cursor()
+            for day in dates:
+                iso = _iso(day)
+                val = values.get(iso)
+                if val is None:
+                    cur.execute("DELETE FROM absences WHERE user_id = ? AND date = ?", (user_id, iso))
+                    continue
+                kind, fraction = val[0], float(val[1])
+                note = (val[2] if len(val) > 2 else "") or ""
+                if kind not in ABSENCE_KINDS or fraction not in (0.5, 1.0):
+                    raise ValueError(f"Ungültige Abwesenheit: {kind!r}/{fraction!r}")
+                cur.execute(
+                    "INSERT INTO absences(user_id, date, kind, fraction, note) VALUES(?, ?, ?, ?, ?) "
+                    "ON CONFLICT(user_id, date) DO UPDATE SET kind = excluded.kind, "
+                    "fraction = excluded.fraction, note = excluded.note",
+                    (user_id, iso, kind, fraction, note.strip()),
+                )
+        return True
+    except (Error, ValueError) as e:
+        logger.error("Error saving absences for %s: %s", user, e)
+        return False
+
+
+def set_absence(
+    conn: sqlite3.Connection | None, user: str, date, kind: str, fraction: float = 1.0, note: str = ""
+) -> bool:
+    """Trägt eine Abwesenheit für ``date`` ein (überschreibt eine vorhandene)."""
+    iso = _iso(date)
+    return replace_absences(conn, user, [iso], {iso: (kind, fraction, note)})
+
+
+def delete_absence(conn: sqlite3.Connection | None, user: str, date) -> bool:
+    """Entfernt die Abwesenheit an ``date`` (kein Eintrag = kein Fehler)."""
+    return replace_absences(conn, user, [_iso(date)], {})
+
+
+def get_absences_for_range(
+    conn: sqlite3.Connection | None, user: str, start, end, with_note: bool = False
+) -> dict[str, tuple]:
+    """``{iso: (kind, fraction)}`` für ``start..end`` (inkl.) — EIN Query.
+
+    ``with_note=True`` liefert ``(kind, fraction, note)`` (Dialog/Rückgängig).
+    Ohne Tabelle (sehr alte DB, nicht migriert) oder bei Fehlern: ``{}``.
+    """
+    if not conn or not user:
+        return {}
+    cur = None
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT a.date, a.kind, a.fraction, a.note FROM absences a JOIN users u ON u.id = a.user_id "
+            "WHERE u.name = ? AND a.date >= ? AND a.date <= ?",
+            (user, _iso(start), _iso(end)),
+        )
+        if with_note:
+            return {row[0]: (row[1], float(row[2]), row[3] or "") for row in cur.fetchall()}
+        return {row[0]: (row[1], float(row[2])) for row in cur.fetchall()}
+    except Error as e:
+        logger.warning("Abwesenheiten konnten nicht gelesen werden (%s): %s", user, e)
+        return {}
+    finally:
+        if cur is not None:
+            cur.close()
 
 
 def write_heartbeat(conn: sqlite3.Connection | None, timestamp: datetime | None = None) -> bool:

@@ -52,12 +52,13 @@ def test_history_days_cover_eight_weeks_plus_current():
 
 def test_median_excludes_holidays_and_absent_workdays():
     # Mondays: 23.03. 6h, 30.03. 7h, 06.04. Ostermontag 10h (raus),
-    # 13.04. 8h, 20.04. 9h, 27.04. 7h, 04.05. 0h (Urlaub, raus), 11.05. 8h
+    # 13.04. 8h, 20.04. 9h, 27.04. 7h, 04.05. 0h (ohne Eintrag = vergessen, raus), 11.05. 8h
     hist = _history({0: [6, 7, 10, 8, 9, 7, 0, 8]})
     stats = forecast.weekday_stats(hist, CFG, TODAY)
     assert stats[0]["method"] == "median"
     assert stats[0]["samples"] == 6
     assert stats[0]["expected"] == pytest.approx(7.5)
+    assert stats[0]["forgotten"] == 1  # 04.05.: weder Zeit noch Abwesenheit
 
 
 def test_weekend_zero_days_count_so_rare_work_stays_zero():

@@ -12,8 +12,10 @@ from datetime import date, datetime, timedelta
 from tkinter import Button, Frame, Label, messagebox
 from tkinter import font as tkfont
 
-from db_helper import get_daily_meta_for_range, set_daily_transferred_bulk
+from absence_dialog import show_absence_menu
+from db_helper import get_absences_for_range, get_daily_meta_for_range, set_daily_transferred_bulk
 from month_view import (
+    ABSENCE_FG,
     GREEN,
     MONTHS_DE,
     RED,
@@ -27,7 +29,7 @@ from month_view import (
     text_width,
 )
 from ui_widgets import WEEK_PROJECT_COLORS, _ToolTip, resolve_project_color
-from utils import fmt_hours_hm, is_holiday, parse_ui_date, save_config
+from utils import absence_label, fmt_hours_hm, is_holiday, parse_ui_date, save_config
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +168,14 @@ class WeekView:
             # Klick irgendwo in die Zelle → Übertragen-Ansicht dieses Tages.
             # Einmalig gebunden (persistente Zelle); Kinder binden pro Refresh.
             cell.bind("<Button-1>", lambda _e, c=col: self._on_cell_click(c))
+            # Rechtsklick → Abwesenheit eintragen/entfernen (auch Zukunft).
+            cell.bind("<Button-3>", lambda e, c=col: self._on_cell_menu(c, e))
             self._day_frames.append(cell)
         # Datum je Zelle (None = nicht klickbar, z. B. Zukunft).
         self._cell_dates: list[date | None] = [None] * 7
+        # Alle 7 Tage (Kontextmenü) + Abwesenheiten der gezeigten Woche.
+        self._cell_days: list[date | None] = [None] * 7
+        self._absences: dict[str, tuple] = {}
 
         # Ein wiederverwendbarer Tooltip je (persistenter) Tageszelle. Bei jedem
         # Refresh nur den Text tauschen — neue _ToolTip-Instanzen würden ihre
@@ -415,6 +422,15 @@ class WeekView:
         if d is not None:
             self.app.open_transfer_view(d)
 
+    def _on_cell_menu(self, col: int, event) -> None:
+        """Rechtsklick in eine Tageszelle → Abwesenheit eintragen/entfernen."""
+        self._cell_tips[col]._hide()
+        for tip in self._seg_tips:
+            tip._hide()
+        d = self._cell_days[col]
+        if d is not None:
+            show_absence_menu(self.app, self.frame, event, d, self._absences.get(d.strftime("%Y-%m-%d")))
+
     # ------------------------------------------------------------------
     # Projektfarben (persistiert in config['project_colors'])
     # ------------------------------------------------------------------
@@ -465,7 +481,8 @@ class WeekView:
         """Zeichnet je nach Modus die Kalenderwoche oder die Monatsübersicht."""
         if self.mode == "month":
             year, month = self._shown_month()
-            self._title_label.config(text=f"{MONTHS_DE[month - 1]} {year}")
+            fp = self.filter_project
+            self._title_label.config(text=f"{MONTHS_DE[month - 1]} {year}" + (f" · {fp}" if fp else ""))
             state = "normal" if self.month_offset < 0 else "disabled"
             self._btn_forward.configure(state=state, fg="#000080" if state == "normal" else "#B0B0B0")
             self.month_view.refresh(year, month)
@@ -482,6 +499,8 @@ class WeekView:
                 child.destroy()
         self._seg_tips = []
         self._cell_dates = [None] * 7
+        self._cell_days = [None] * 7
+        self._absences = {}
         for frame in (self._legend_frame, self._summary_frame):
             for child in frame.winfo_children():
                 child.destroy()
@@ -546,6 +565,8 @@ class WeekView:
 
         # Notiz + Übertragungs-Status je Projekt/Tag für die 7 Tage (ein Batch-Query).
         meta_map = get_daily_meta_for_range(app.db_conn, name, [iso for iso, _ in days])
+        # Abwesenheiten der Woche (ein Query): Zell-Label + angepasstes Soll.
+        self._absences = get_absences_for_range(app.db_conn, name, monday, end_date, with_note=True)
 
         for col, (iso_date, by_proj) in enumerate(days):
             self._render_day(col, iso_date, by_proj, meta_map, color_map, max_hours, bar_blocks_max, today)
@@ -590,6 +611,8 @@ class WeekView:
         cursor = "hand2" if clickable else ""
         cell.configure(cursor=cursor)
         self._cell_dates[col] = d if clickable else None
+        self._cell_days[col] = d
+        absence = self._absences.get(iso_date)
 
         day_total = sum(by_proj.values())
         # ✓ = Statusmarke: Tag hat Zeiten und alle Projekte sind übertragen.
@@ -598,6 +621,7 @@ class WeekView:
         def _child(widget):
             widget.pack(side="top")
             widget.bind("<Button-1>", lambda _e, c=col: self._on_cell_click(c))
+            widget.bind("<Button-3>", lambda e, c=col: self._on_cell_menu(c, e))
             return widget
 
         # Wochentag (bold), Datum, Tagessumme — teilen sich den Zell-Tooltip.
@@ -605,8 +629,13 @@ class WeekView:
             _child(Label(cell, text=_WDAY_DE[weekday], bg=cell_bg, fg=date_fg, font=("MS Sans Serif", 8, "bold"))),
             _child(Label(cell, text=d.strftime("%d.%m"), bg=cell_bg, fg=date_fg, font=("MS Sans Serif", 8))),
         ]
+        if absence:
+            own.append(
+                _child(Label(cell, text=absence_label(absence), bg=cell_bg, fg=ABSENCE_FG, font=("MS Sans Serif", 7)))
+            )
         if day_total == 0.0:
-            own.append(_child(Label(cell, text="—", bg=cell_bg, fg="#888888", font=("MS Sans Serif", 8, "bold"))))
+            if not absence:
+                own.append(_child(Label(cell, text="—", bg=cell_bg, fg="#888888", font=("MS Sans Serif", 8, "bold"))))
         else:
             total_text = app._fmt_hours_hm(day_total) + (" ✓" if day_transferred else "")
             own.append(
@@ -626,6 +655,9 @@ class WeekView:
 
         # Gestapelte, projektweise eingefärbte Block-Segmente (größtes oben).
         tooltip_lines = [f"{_WDAY_DE[weekday]} {d.strftime('%d.%m')}: {app._fmt_hours_hm(day_total)}"]
+        if absence:
+            note = absence[2] if len(absence) > 2 else ""
+            tooltip_lines.append(f"Abwesend: {absence_label(absence)}" + (f" ({note})" if note else ""))
         for proj, hrs in sorted(by_proj.items(), key=lambda kv: (-kv[1], kv[0])):
             meta = meta_map.get((proj, iso_date), {})
             note = meta.get("note", "")
@@ -668,6 +700,7 @@ class WeekView:
             tooltip_lines.append(line)
         if clickable:
             tooltip_lines.append("Klick: Übertragen-Ansicht für diesen Tag")
+        tooltip_lines.append("Rechtsklick: Abwesenheit eintragen/entfernen")
         cell_tip.set_text("\n".join(tooltip_lines))
 
     def _render_legend(self, days_all, week_projects, color_map) -> None:
@@ -726,7 +759,7 @@ class WeekView:
 
         Soll zählt bis heute (Zukunft = 0) und heute erst nach Feierabend bzw.
         bei erreichtem Tagessoll (``effective_target``) — sonst stünde der
-        Saldo den ganzen Tag im Minus.
+        Saldo den ganzen Tag im Minus. Urlaub/Krank senken das Soll.
         """
         app = self.app
         total = sum(h for _iso, by_proj in days for h in by_proj.values())
@@ -737,7 +770,7 @@ class WeekView:
                 d = datetime.strptime(iso, "%Y-%m-%d").date()
                 if d <= today:
                     day_ist = sum(by_proj.values())
-                    soll += effective_target(d, day_ist, app.config, now)
+                    soll += effective_target(d, day_ist, app.config, now, self._absences.get(iso))
                     ist += day_ist
         font = ("MS Sans Serif", 8, "bold")
         if soll > 0:
@@ -756,8 +789,9 @@ class WeekView:
             soll_lbl.pack(side="right")
             tip = _ToolTip(
                 saldo,
-                "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0).\n"
-                "Heute zählt erst nach Ende des Arbeitszeitfensters oder sobald\n"
+                "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0,\n"
+                "Urlaub/Krank abgezogen). Heute zählt erst nach Ende des\n"
+                "Arbeitszeitfensters oder sobald\n"
                 "das Tagessoll erreicht ist. Ist inkl. laufender Sitzung.",
             )
             attach_tip(soll_lbl, tip)

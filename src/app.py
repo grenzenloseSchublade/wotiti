@@ -61,6 +61,7 @@ from db_helper import (
     fetch_day_events,
     fetch_events_by_ids,
     find_overlapping_sessions,
+    get_absences_for_range,
     get_all_projects,
     get_all_users,
     get_daily_meta,
@@ -105,6 +106,7 @@ from utils import (
     PATH_TO_DATA,
     PATH_TO_SOUNDS,
     clamp_note,
+    effective_day_target,
     fmt_hours_hm,
     load_config,
     note_word_count,
@@ -1123,6 +1125,23 @@ class App:
             return
         self._forecast_dialog = ForecastDialog(self)
 
+    def open_absence_dialog(self, day=None) -> None:
+        """Sitzung › Abwesenheit eintragen (auch per Rechtsklick in Woche/Monat/Liste)."""
+        from absence_dialog import AbsenceDialog  # noqa: PLC0415 — erst bei Bedarf laden
+
+        if not self.db_conn:
+            self._warn_no_database()
+            return
+        if not self._get_name_silent():
+            self.write("Bitte Benutzer wählen.", error=True)
+            return
+        day = day or parse_ui_date(self.date_entry.get()) or datetime.now().date()
+        AbsenceDialog(self, day)
+
+    def _after_absence_change(self) -> None:
+        """Nach Eintragen/Entfernen einer Abwesenheit Woche/Monat/Kachel nachziehen."""
+        self._force_date_refresh()
+
     def _sync_ai_menu(self) -> None:
         """KI-Menüeintrag nur bei eingeschaltetem Assistenten aktiv."""
         state = "normal" if self.config.get("ai_enabled") else "disabled"
@@ -1177,7 +1196,8 @@ class App:
     def _remind_no_timer(self) -> None:
         """»Arbeitszeit, aber kein Timer läuft« — nur wenn der Nutzer am PC aktiv
         ist, im Zeitfenster eines Soll-Arbeitstags, seit ≥ 10 min ohne Timer und
-        höchstens alle 30 min."""
+        höchstens alle 30 min. Ganztägige Abwesenheit (Urlaub/Krank/Frei) →
+        keine Erinnerung; ein halber Urlaubstag halbiert das Soll."""
         cfg = self.config
         if not cfg.get("remind_no_timer") or self.timer_running or self._break_active or not self.db_conn:
             return
@@ -1199,6 +1219,12 @@ class App:
             return  # nicht am Rechner (Meeting, Pause) — dann nicht nerven
         name = self._get_name_silent()
         if name:
+            absence = get_absences_for_range(self.db_conn, name, now.date(), now.date()).get(
+                now.date().strftime(DATE_FORMAT)
+            )
+            if absence and float(absence[1]) >= 1.0:
+                return  # ganzer Tag Urlaub/Krank/Frei — keine Erinnerung
+            target = effective_day_target(now.date(), cfg, absence)
             today = compute_last_n_days_hours_by_project(self.db_conn, name, n=1, end_date=now.date())
             if today and sum(today[0][1].values()) >= target:
                 return  # Soll erreicht
@@ -1345,6 +1371,7 @@ class App:
         )
         session_menu.add_command(label="Laufende Sitzung korrigieren...", command=self._adjust_running_session)
         session_menu.add_command(label="Übertragen...", accelerator="Strg+U", command=self.open_transfer_view)
+        session_menu.add_command(label="Abwesenheit eintragen...", command=lambda: self.open_absence_dialog())
         session_menu.add_separator()
         session_menu.add_command(label="Rückgängig", accelerator="Strg+Z", command=self._undo_last)
         menubar.add_cascade(label="Sitzung", menu=session_menu)
