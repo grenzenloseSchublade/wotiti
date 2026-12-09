@@ -64,10 +64,13 @@ X-GNOME-Autostart-enabled=true
 StartupNotify=false
 DESKTOP
 
-ICON_FILE="$DIST_DIR/assets/wotiti.ico"
-if [[ -f "$ICON_FILE" ]]; then
-    printf 'Icon=%s\n' "$ICON_FILE" >> "$DESKTOP_FILE"
-fi
+# PyInstaller >= 6 legt Daten unter _internal/ ab.
+for ICON_FILE in "$DIST_DIR/_internal/assets/wotiti.ico" "$DIST_DIR/assets/wotiti.ico"; do
+    if [[ -f "$ICON_FILE" ]]; then
+        printf 'Icon=%s\n' "$ICON_FILE" >> "$DESKTOP_FILE"
+        break
+    fi
+done
 
 chmod 644 "$DESKTOP_FILE"
 echo "Autostart aktiviert: $DESKTOP_FILE"

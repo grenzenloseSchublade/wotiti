@@ -1,4 +1,4 @@
-"""Wochen-Kachel („Zeitmaschine"): Kalenderwoche mit projektweise gefärbten Balken.
+"""Wochen-Kachel: Kalenderwoche mit projektweise gefärbten Balken.
 
 Aus ``app.py`` extrahiert; hält eine Back-Referenz auf die App für DB-Verbindung,
 Config, Formatierung und Refresh-Hooks. Die Kachel überlagert per ``place()``
@@ -97,7 +97,7 @@ class WeekView:
         self._back_tip = _ToolTip(self._btn_back, "Eine Woche zurück")
 
         self._title_label = Label(
-            nav_inner, text="Zeitmaschine", bg=_BG, fg="#000080", font=("MS Sans Serif", 10, "bold"), cursor="hand2"
+            nav_inner, text="Woche", bg=_BG, fg="#000080", font=("MS Sans Serif", 10, "bold"), cursor="hand2"
         )
         self._title_label.pack(side="left", padx=4)
         # Klick auf den Titel springt zur aktuellen Woche bzw. zum aktuellen Monat.
@@ -547,7 +547,7 @@ class WeekView:
         # Titel und Navigation aktualisieren.
         kw = end_date.isocalendar()[1]
         self._week_kw = kw
-        self._title_label.config(text=f"KW {kw} · {fp}" if fp else f"Zeitmaschine · KW {kw}")
+        self._title_label.config(text=f"KW {kw} · {fp}" if fp else f"Woche · KW {kw}")
         if self.offset < 0:
             self._btn_forward.configure(state="normal", fg="#000080")
         else:

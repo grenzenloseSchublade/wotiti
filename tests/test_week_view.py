@@ -141,7 +141,7 @@ def test_week_navigation_moves_date_field_and_clamps(app_instance):
     assert week_view.offset == -7
     assert app_instance.date_entry.get() == prev.strftime("%d-%m-%Y")
     assert f"KW {prev.isocalendar()[1]}" in app_instance._status_date_label.cget("text")
-    assert week_view._title_label.cget("text") == f"Zeitmaschine · KW {prev.isocalendar()[1]}"
+    assert week_view._title_label.cget("text") == f"Woche · KW {prev.isocalendar()[1]}"
     assert week_view._btn_forward.cget("state") == "normal"
 
     week_view.scroll_forward()
@@ -259,7 +259,7 @@ def test_time_machine_iso_week_at_year_boundary(app_instance, target):
 
     kw = target.isocalendar()[1]
     assert kw in (1, 52, 53)
-    assert wv._title_label.cget("text") == f"Zeitmaschine · KW {kw}"
+    assert wv._title_label.cget("text") == f"Woche · KW {kw}"
     mo_texts, so_texts = _cell_texts(wv._day_frames[0]), _cell_texts(wv._day_frames[6])
     assert mo_texts[:2] == ["Mo", monday.strftime("%d.%m")]
     assert so_texts[:2] == ["So", sunday.strftime("%d.%m")]
