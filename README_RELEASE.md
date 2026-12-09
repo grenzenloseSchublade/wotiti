@@ -16,6 +16,21 @@ In diesem Projekt: **nein, in der Regel nicht**.
 
 Relevant wird das Thema nur, wenn du bewusst ein eigenes Python-Paket oder npm-Paket aus diesem Repository heraus veröffentlichen willst.
 
+## Automatisch per GitHub Actions (empfohlen, ab v2.6.0)
+
+1. Version in `pyproject.toml`, `uv.lock` und `src/utils.py` (`APP_VERSION`) setzen.
+2. Release-Notizen anlegen: `.github/release-notes/v<VERSION>.md`.
+3. Committen, pushen, Tag setzen und pushen:
+
+```bash
+git tag v<VERSION>
+git push origin v<VERSION>
+```
+
+Der Workflow `.github/workflows/release.yml` baut die Windows- und Linux-ZIPs auf sauberen Runnern und legt das Release mit den Notizen an (läuft der Workflow erneut, werden die ZIPs ersetzt). Manuell nachbauen: Actions → Release → „Run workflow" mit dem Tag.
+
+Die folgenden Abschnitte beschreiben den manuellen Weg.
+
 ## Release-Strategie für WoTiTi
 
 - Quellcode bleibt im Repository.

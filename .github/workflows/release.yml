@@ -1,0 +1,101 @@
+name: Release
+
+# Baut die Windows- und Linux-ZIPs auf sauberen Runnern und hängt sie an das
+# GitHub-Release. Auslöser: ein Versions-Tag (v2.6.0, ...). Die Release-Notizen
+# liegen in .github/release-notes/<tag>.md.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Vorhandener Tag, z. B. v2.6.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win-x64
+          - os: ubuntu-latest
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build_windows.ps1
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: ./build.sh
+
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $versionUs = $env:TAG.TrimStart('v').Replace('.', '_')
+          Compress-Archive -Path dist\wotiti -DestinationPath "wotiti_${versionUs}-${{ matrix.platform }}.zip"
+
+      - name: Zip (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          VERSION_US="$(echo "${TAG#v}" | tr . _)"
+          (cd dist && zip -qr "../wotiti_${VERSION_US}-${{ matrix.platform }}.zip" wotiti)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: wotiti_*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create or update release
+        run: |
+          NOTES=".github/release-notes/${TAG}.md"
+          [ -f "$NOTES" ] || { echo "Release-Notizen fehlen: $NOTES" >&2; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/*.zip --clobber
+          else
+            gh release create "$TAG" assets/*.zip --title "WoTiTi ${TAG}" --notes-file "$NOTES" --verify-tag
+          fi

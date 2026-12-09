@@ -28,6 +28,7 @@ WoTiTi ist eine lokal ausführbare Desktop-Anwendung zur Erfassung von Arbeitsze
 - Mini-Modus als separates Always-on-top Fenster mit persistenter Position
 - Wochenansicht (ISO-KW) mit Balkendiagramm, Projektfilter per Klick, **Soll/Saldo**; **Monatsübersicht** als Kalender mit Tagessummen, fehlenden Arbeitstagen, KW-Summen und optionalem **Gleitzeit-Saldo**
 - **Wochenprognose** (Median der letzten 8 Wochen) mit optionalem KI-Wochenplan
+- **Abwesenheiten** (Urlaub, Krank, Frei/Gleitzeittag; auch halbe Tage und Zeiträume) — senken das Soll bzw. bauen Gleitzeit ab
 - **Übertragen-Ansicht** (`Strg+U`): ein Tag, eine Zeile je Projekt, optional gerundet, Zeile/Tag kopieren, abhaken
 - Optionaler **KI-Assistent**: Stichpunkte → Buchungstext (Claude, GPT, andere OpenAI-kompatible Dienste oder lokal via Ollama/LM Studio; Vorschau vor dem Senden, Schlüssel DPAPI-verschlüsselt)
 - Sanfte **Erinnerungen** (kein Timer läuft / offene Übertragungen) und passive **Arbeitszeitgesetz-Hinweise**
@@ -186,6 +187,7 @@ wotiti/
 │   ├── month_view.py        # Monatsübersicht + Gleitzeit-Berechnung
 │   ├── forecast.py          # Wochenprognose (Median je Wochentag)
 │   ├── forecast_view.py     # Prognose-Dialog + KI-Wochenplan
+│   ├── absence_dialog.py    # Abwesenheiten eintragen/entfernen
 │   ├── day_list.py          # Tagesliste (Sessions, Notizen, ArbZG-Hinweise)
 │   ├── transfer_view.py     # Übertragen-Ansicht + KI-Buchungstext-Dialog
 │   ├── ai_assist.py         # KI-Anbindung (urllib; Anthropic / OpenAI / kompatibel / lokal), Schlüssel-Ablage
@@ -216,7 +218,9 @@ wotiti/
 │   ├── test_transfer_ai_reminders.py # Übertragen, KI, Erinnerungen, Einstellungen
 │   ├── test_ai_providers.py    # KI-Anbieter, Migration, Requests
 │   ├── test_forecast.py        # Wochenprognose
-│   └── test_month_view.py      # Monatsübersicht, Gleitzeit, Timer-Kachel
+│   ├── test_month_view.py      # Monatsübersicht, Gleitzeit, Timer-Kachel
+│   ├── test_absences.py        # Abwesenheiten
+│   └── test_dst.py             # Zeitumstellung (Europe/Berlin)
 ├── build.sh                # Linux Build-Skript
 ├── build_windows.ps1       # Windows Build-Skript
 ├── wotiti.spec             # PyInstaller-Spezifikation (von den Build-Skripten genutzt)

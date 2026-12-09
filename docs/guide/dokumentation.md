@@ -76,16 +76,27 @@ Woche (ISO-KW, Mo–So):
 - **Klick auf einen Tag** öffnet die Übertragen-Ansicht für diesen Tag; ✓ zeigt „übertragen"
 - **Klick auf ein Projekt in der Legende** filtert die Woche auf dieses Projekt (Titel „KW 25 · Projekt"), erneuter Klick zeigt wieder alle
 - **✓ Woche** hakt alle sichtbaren Einträge der Woche als übertragen ab
-- Unten: **Σ · Soll · Saldo**. Soll laut „Sollzeit Mo–So" (Feiertage = 0); der heutige Tag zählt erst nach Ende des Erinnerungs-Zeitfensters (Standard 18:00) oder sobald das Tagessoll erreicht ist — so ist der Saldo nicht den ganzen Tag rot
+- Unten: **Σ · Soll · Saldo**. Soll laut „Sollzeit Mo–So" (Feiertage = 0, Urlaub/Krank abgezogen). Der heutige Tag geht erst nach Ende des Erinnerungs-Zeitfensters (Standard 18:00) oder bei erreichtem Tagessoll in den Saldo ein — vorher trägt er 0 bei, der Saldo ist also tagsüber weder künstlich im Minus noch im Plus
 - Die laufende Sitzung zählt mit
 
 Monat (Kalender, eine Zeile je KW):
 
-- Jede Zelle: Tagessumme, ✓ wenn alles übertragen, rot **fehlt** für vergangene Arbeitstage ohne Eintrag (nicht bei Feiertagen)
+- Jede Zelle: Tagessumme, ✓ wenn alles übertragen, **Urlaub / Krank / Frei** bei eingetragener Abwesenheit, rot **fehlt** für vergangene Arbeitstage ohne Eintrag und ohne Abwesenheit (nicht bei Feiertagen)
 - Rechte Spalte: Summe und Saldo der KW (nur Tage dieses Monats); Klick darauf öffnet die Woche
 - Klick auf einen Tag öffnet die Übertragen-Ansicht
-- Unten: **Monat: Ist · Soll · Saldo**, optional **Gleitzeit** (laufender Saldo seit Stichtag), Projektsummen und Anzahl offener Übertragungen
+- Unten: **Monat: Ist · Soll · Saldo**, optional **Gleitzeit** (laufender Saldo seit Stichtag), Urlaubs-/Krankheitstage des Monats, Projektsummen und Anzahl offener Übertragungen
+- Klick auf ein Projekt filtert auch den Monat (Soll/Saldo/Gleitzeit dann ausgeblendet)
 - **Gleitzeit** einrichten unter Einstellungen › Erfassung: „Gleitzeit ab" (Datum) und „Anfangssaldo (h)", z. B. `-2,5` oder `7:30`. Leer = aus. Gerechnet wird tageweise (Ist − Soll), daher ohne Fehler an Monatsgrenzen.
+
+### Abwesenheiten (Urlaub, Krank, Frei)
+
+Ein Arbeitstag ohne Eintrag gilt als **vergessen** und erscheint im Monat als „fehlt". Abwesenheiten werden deshalb ausdrücklich eingetragen: **Rechtsklick auf einen Tag** in Wochen- oder Monatsansicht bzw. in der Tagesliste → „Abwesenheit eintragen..." oder **Sitzung → Abwesenheit eintragen...**.
+
+- **Art**: Urlaub, Krank, Frei (Gleitzeittag); **Von–Bis** für mehrere Tage (Wochenenden und Feiertage werden übersprungen), **halber Tag** bei einem einzelnen Tag, optional eine Notiz
+- **Urlaub und Krank** senken das Soll des Tages (halber Tag = halbes Soll) — der Saldo bleibt unberührt
+- **Frei (Gleitzeittag)** lässt das Soll stehen: der Tag baut Gleitzeit ab, gilt aber nicht als „fehlt"
+- Ein bereits belegter Tag öffnet den Dialog vorbelegt mit **Entfernen**; `Strg+Z` nimmt das letzte Eintragen zurück
+- An ganztägigen Abwesenheitstagen gibt es keine „Kein Timer"-Erinnerung; die Wochenprognose rechnet geplante Abwesenheiten ein
 
 ### Übertragen ins Firmensystem (Strg+U)
 
@@ -114,7 +125,7 @@ Aus Stichpunkten („Login-Bug; Review PR 42") wird ein knapper, sachlicher Buch
 
 **Extras → Wochenprognose...** schätzt die aktuelle und die nächste Woche:
 
-- Prognose je Wochentag = **Median der letzten 8 abgeschlossenen Wochen**. Feiertage und Arbeitstage mit 0 h (Urlaub/Krankheit) zählen nicht mit; bei weniger als 3 Werten gilt die Sollzeit („zu wenig Daten").
+- Prognose je Wochentag = **Median der letzten 8 abgeschlossenen Wochen**. Feiertage und eingetragene Abwesenheiten zählen nicht mit; Arbeitstage ohne Eintrag (vergessen) ebenfalls nicht — ihre Anzahl steht im Hinweis. Bei weniger als 3 Werten gilt die Sollzeit („zu wenig Daten"). Eingetragene künftige Abwesenheiten senken Prognose und Soll.
 - Je Tag: Ist (vergangene Tage der laufenden Woche), Prognose, Soll; darunter die erwarteten Stunden der wichtigsten Projekte.
 - Unten: **Ist bisher · erwartet · Soll · Saldo erwartet** für die Woche.
 - **Wochenplan (KI)...** (nur mit aktivem KI-Assistenten) schlägt einen kurzen Wochenplan vor. Gesendet werden nur aggregierte Stunden je Projekt und Soll; die Stichpunkte der letzten 2 Wochen nur, wenn das Häkchen gesetzt ist (Standard: aus). Vorschau vor dem Senden, Ergebnis nur zum Kopieren.
@@ -180,12 +191,14 @@ Erreichbar über Extras › Einstellungen. Fünf Reiter:
 ### Datenspeicherung
 
 - **Format**: SQLite (`data/wotiti.db`)
-- **Tabellen**: `users`, `projects`, `events` (Arbeitszeiten), `break_events` (Pausen)
-- **Backup**: automatisch einmal täglich beim Start (Ordner und Aufbewahrung unter Einstellungen › Daten; z. B. Netzlaufwerk/OneDrive); manuell: `.db`-Datei kopieren. Die Datenbank ist nicht verschlüsselt; für sensible Daten wird Festplattenverschlüsselung empfohlen (BitLocker, LUKS).
+- **Tabellen**: `users`, `projects`, `events` (Arbeitszeiten), `break_events` (Pausen), `daily_notes` (Notizen/übertragen), `absences` (Abwesenheiten)
+- **Backup**: automatisch einmal täglich beim Start (Ordner und Aufbewahrung unter Einstellungen › Daten; z. B. Netzlaufwerk/OneDrive); manuell: `.db`-Datei kopieren. In einem eigenen Backup-Ordner tragen die Dateien eine Kennung von Rechner und Datenbank — teilen sich mehrere Installationen einen Ordner, löscht keine die Backups der anderen. Die Datenbank ist nicht verschlüsselt; für sensible Daten wird Festplattenverschlüsselung empfohlen (BitLocker, LUKS).
 
 ### Session-Schutz
 
-Bei aktivem Timer wird beim Schließen eine Bestätigung angefordert. Nicht beendete Sessions werden bei Neustart wiederhergestellt.
+Bei aktivem Timer wird beim Schließen eine Bestätigung angefordert. **Windows-Abmelden/Herunterfahren** beendet eine laufende Session sauber (bei längerer Inaktivität rückdatiert auf deren Beginn). Bricht die App doch einmal hart ab, schließt der nächste Start die offene Session zum letzten Lebenszeichen (Heartbeat, etwa minütlich).
+
+Sitzungen über Mitternacht werden in der Tagesliste auf beide Tage aufgeteilt („bis Folgetag" / „ab Vortag"); Tagessummen, Wochen-, Monats- und Übertragen-Ansicht rechnen identisch. Dauern rechnen die Zeitumstellung korrekt ein (01:30–03:30 = 1 h im März, 3 h im Oktober).
 
 ---
 

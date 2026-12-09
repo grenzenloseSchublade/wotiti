@@ -2616,9 +2616,18 @@ def test_untouched_long_note_is_not_truncated_on_refresh(app_instance):
 
 
 def _press(widget, keysym, state=0):
-    """Taste an ein Widget senden (mit Fokus, wie ein echter Tastendruck)."""
-    widget.focus_force()
-    widget.update()
+    """Taste an ein Widget senden (mit Fokus, wie ein echter Tastendruck).
+
+    Tk leitet Tastenereignisse an das Fokus-Widget um. Unter Xvfb greift
+    ``focus_force`` nicht immer sofort — sonst landet die Taste woanders und
+    der Test schlägt sporadisch fehl. Darum kurz warten, bis der Fokus sitzt.
+    """
+    for _ in range(50):
+        widget.focus_force()
+        widget.update()
+        if widget.focus_get() is widget:
+            break
+        widget.after(10)
     widget.event_generate("<KeyPress>", keysym=keysym, state=state)
     widget.update()
 
