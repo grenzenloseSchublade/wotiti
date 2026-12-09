@@ -1232,8 +1232,9 @@ def _user_events(app_instance, name):
 
 
 def test_day_list_midnight_session_closed_on_start_day(app_instance):
-    """23:50 → 00:30 erscheint am STARTTAG als abgeschlossene Session (0:40),
-    nicht ewig als „läuft" (Regression: date-Spalten-Filter sah den Stop nie)."""
+    """23:50 → 00:30 erscheint am STARTTAG als abgeschlossene Session, nicht
+    ewig als „läuft" (Regression: date-Spalten-Filter sah den Stop nie) —
+    gezählt wird nur der Tagesanteil (0:10), wie in Woche/Übertragen."""
     name = "mid_list"
     _log_midnight_session(app_instance, name)
     _view_day(app_instance, name, "23-06-2026")
@@ -1241,21 +1242,28 @@ def test_day_list_midnight_session_closed_on_start_day(app_instance):
     assert len(app_instance._day_sessions) == 1
     s = app_instance._day_sessions[0]
     assert s["start_id"] is not None and s["stop_id"] is not None
-    assert abs(s["dur_h"] - 40 / 60) < 1e-9
+    assert abs(s["dur_h"] - 40 / 60) < 1e-9  # Editor sieht die ganze Session
+    assert abs(s["day_h"] - 10 / 60) < 1e-9
     text = app_instance.day_list.get("1.0", "end-1c")
-    assert "23:50–00:30" in text
+    assert "23:50–24:00 (bis Folgetag)" in text
     assert "läuft" not in text
-    assert "0:40 h" in text
+    assert "0:10 h" in text
 
 
-def test_day_list_midnight_session_no_orphan_stop_on_next_day(app_instance):
-    """Der Folgetag zeigt KEINEN verwaisten Stop der Mitternachts-Session."""
+def test_day_list_midnight_session_continues_on_next_day(app_instance):
+    """Der Folgetag zeigt den Rest der Mitternachts-Session (00:00–00:30, 0:30)
+    als Teil DERSELBEN gepaarten Session — kein verwaister Stop."""
     name = "mid_next"
     _log_midnight_session(app_instance, name)
     _view_day(app_instance, name, "24-06-2026")
 
-    assert app_instance._day_sessions == []
-    assert "00:30" not in app_instance.day_list.get("1.0", "end-1c")
+    assert len(app_instance._day_sessions) == 1
+    s = app_instance._day_sessions[0]
+    assert s["start_id"] is not None and s["stop_id"] is not None  # gepaart, keine Waise
+    assert s["start_ts"] == datetime(2026, 6, 23, 23, 50)
+    text = app_instance.day_list.get("1.0", "end-1c")
+    assert "00:00–00:30 (ab Vortag)" in text
+    assert "0:30 h" in text
 
 
 def test_day_list_regular_day_unaffected_by_window(app_instance):
@@ -1271,8 +1279,10 @@ def test_day_list_regular_day_unaffected_by_window(app_instance):
     _view_day(app_instance, name, "23-06-2026")
     assert [s["start_ts"].strftime("%H:%M") for s in app_instance._day_sessions] == ["23:50"]
     _view_day(app_instance, name, "24-06-2026")
-    assert [s["start_ts"].strftime("%H:%M") for s in app_instance._day_sessions] == ["09:00"]
-    assert "1:00 h" in app_instance.day_list.get("1.0", "end-1c")
+    # Folgetag: Rest der Mitternachts-Session + eigene Session; Projektsumme
+    # = 0:30 + 1:00.
+    assert [s["start_ts"].strftime("%H:%M") for s in app_instance._day_sessions] == ["23:50", "09:00"]
+    assert "1:30 h" in app_instance.day_list.get("1.0", "end-1c")
 
 
 def _bulk_insert_events(app_instance, name, rows):
@@ -2905,3 +2915,204 @@ def test_rename_to_case_variant_merges_into_existing(app_instance, monkeypatch):
     projects = get_all_projects(app.db_conn, include_archived=True)
     assert "Kunde" in projects
     assert "kunde" not in projects and "Kundee" not in projects
+
+
+# ---------------------------------------------------------------------------
+# Tagesliste: Mitternachts-Split konsistent mit Übertragen/Woche
+# ---------------------------------------------------------------------------
+
+
+def _log_session(app_instance, name, start, stop, project="P"):
+    from db_helper import log_start, log_stop
+
+    log_start(project=project, name=name, timestamp=start, conn=app_instance.db_conn)
+    log_stop(project=project, name=name, timestamp=stop, conn=app_instance.db_conn)
+
+
+def test_day_list_midnight_split_matches_transfer_view(app_instance):
+    """22:00–02:00 zählt je 2 h auf beide Tage — Tagesliste (beide Layouts)
+    und Übertragen-Ansicht (compute_last_n_days_hours_by_project) stimmen
+    für denselben Tag überein."""
+    from datetime import date
+
+    from transfer_view import transfer_rows
+
+    name = "split_u"
+    _log_session(app_instance, name, datetime(2026, 6, 23, 22, 0), datetime(2026, 6, 24, 2, 0))
+
+    _view_day(app_instance, name, "23-06-2026")
+    text = app_instance.day_list.get("1.0", "end-1c")
+    assert "22:00–24:00 (bis Folgetag)" in text and "2:00 h" in text
+    assert [r["raw_min"] for r in transfer_rows(app_instance, date(2026, 6, 23))] == [120]
+
+    _view_day(app_instance, name, "24-06-2026")
+    text = app_instance.day_list.get("1.0", "end-1c")
+    assert "00:00–02:00 (ab Vortag)" in text and "2:00 h" in text
+    assert "4:00 h" not in text
+    assert [r["raw_min"] for r in transfer_rows(app_instance, date(2026, 6, 24))] == [120]
+
+    # Layout B (chronologisch) zeigt ebenfalls nur den Tagesanteil.
+    app_instance.config["entry_list_chronological"] = True
+    app_instance.update_db_content()
+    text = app_instance.day_list.get("1.0", "end-1c")
+    assert "00:00–02:00 (ab Vortag)" in text and "(2:00 h)" in text
+
+
+def test_day_list_running_session_from_previous_day(app_instance):
+    """Eine noch LAUFENDE Session von gestern erscheint heute ab 00:00; ein
+    verwaister (nicht laufender) offener Start von gestern dagegen nicht."""
+    from db_helper import log_start
+
+    name = "run_prev"
+    yesterday = datetime.now().replace(hour=22, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    log_start(project="P", name=name, timestamp=yesterday, conn=app_instance.db_conn)
+    today = datetime.now().strftime("%d-%m-%Y")
+
+    app_instance.session_active[(name, "P")] = True
+    _view_day(app_instance, name, today)
+    assert "00:00–... (ab Vortag)" in app_instance.day_list.get("1.0", "end-1c")
+
+    app_instance.session_active[(name, "P")] = False
+    _view_day(app_instance, name, today)
+    assert app_instance._day_sessions == []
+
+
+def test_day_list_arbzg_uses_day_share_and_rest_after_midnight(app_instance):
+    """ArbZG-Hinweise rechnen mit dem Tagesanteil: 15:00–03:00 (12 h) ist am
+    Starttag nur 9 h (kein „über 10 h"). Am Folgetag zählt die Ruhezeit ab
+    dem echten Ende 03:00 bis zum nächsten Start 08:00 (5 h), nicht ab
+    einem früheren Vortags-Stop bis „Arbeitsbeginn" 00:00."""
+    name = "arbzg_mid"
+    _log_session(app_instance, name, datetime(2026, 6, 23, 9, 0), datetime(2026, 6, 23, 10, 0))
+    _log_session(app_instance, name, datetime(2026, 6, 23, 15, 0), datetime(2026, 6, 24, 3, 0))
+    _log_session(app_instance, name, datetime(2026, 6, 24, 8, 0), datetime(2026, 6, 24, 9, 0))
+
+    _view_day(app_instance, name, "23-06-2026")
+    text = app_instance.day_list.get("1.0", "end-1c")
+    assert "über 10 h" not in text
+
+    _view_day(app_instance, name, "24-06-2026")
+    text = app_instance.day_list.get("1.0", "end-1c")
+    assert "Ruhezeit 5:00 < 11 h" in text
+
+
+def test_editor_from_next_day_keeps_next_day_note(app_instance, monkeypatch):
+    """Mitternachts-Session vom Folgetag aus unverändert speichern: Notiz des
+    Folgetags bleibt dort (Regression: Schlüssel Anzeigetag ≠ Starttag im
+    Editor hätte sie auf den Starttag „verschoben")."""
+    from db_helper import get_daily_meta, set_daily_note
+
+    calls = _patch_messageboxes(monkeypatch)
+    name = "mid_note"
+    _log_midnight_session(app_instance, name)
+    set_daily_note(app_instance.db_conn, name, "1", "2026-06-24", "Folgetag-Notiz")
+    _view_day(app_instance, name, "24-06-2026")
+    session = app_instance._day_sessions[0]
+    assert session["from_prev"]
+
+    app_instance._edit_event(session=session)
+    _invoke_editor_button(_find_editor(app_instance), "Speichern")
+
+    assert calls == []
+    assert get_daily_meta(app_instance.db_conn, name, "1", "2026-06-24")["note"] == "Folgetag-Notiz"
+    assert get_daily_meta(app_instance.db_conn, name, "1", "2026-06-23")["note"] == ""
+
+
+# ---------------------------------------------------------------------------
+# Windows-Abmelden/Herunterfahren (WM_SAVE_YOURSELF)
+# ---------------------------------------------------------------------------
+
+
+def test_session_end_handler_registered_only_on_windows(app_instance, monkeypatch):
+    """WM_SAVE_YOURSELF wird nur unter win32 registriert (X11: Checkpoint)."""
+    import app as app_module
+
+    root = app_instance.master
+    assert root.protocol("WM_SAVE_YOURSELF") == ""  # Linux-Testlauf: nicht registriert
+    monkeypatch.setattr(app_module.sys, "platform", "win32")
+    app_instance._install_session_end_handler()
+    assert root.protocol("WM_SAVE_YOURSELF") != ""
+    assert root.protocol("WM_DELETE_WINDOW") != ""  # Schließen-Handler bleibt
+
+
+def test_session_end_stops_session_without_dialogs(app_instance, monkeypatch):
+    """Abmelden/Herunterfahren (Tk-Protokoll WM_SAVE_YOURSELF): Session wird
+    ohne Dialog gestoppt, Notiz gesichert, Heartbeat ausgetragen, DB
+    geschlossen; ein zweiter Aufruf ist ein No-Op."""
+    import sqlite3
+
+    import app as app_module
+    from db_helper import create_connection, read_heartbeat, write_heartbeat
+
+    monkeypatch.setattr(app_module.sys, "platform", "win32")
+    monkeypatch.setattr(app_module, "get_idle_seconds", lambda: 0.0)  # Nutzer aktiv
+    app_instance._install_session_end_handler()
+    app_instance.name_entry.set("logoff_user")
+    app_instance.project_entry.set("1")
+    app_instance.set_today_date()
+    app_instance.start_session()
+    write_heartbeat(app_instance.db_conn)
+    db_path = app_instance._db_path
+
+    def _kein_dialog(*a, **kw):
+        raise AssertionError("Dialog beim Abmelden")
+
+    monkeypatch.setattr(app_module.messagebox, "askyesno", _kein_dialog)
+    flushed = []
+    monkeypatch.setattr(app_instance, "_flush_pending_note", lambda: flushed.append(True))
+    orig_destroy = app_instance.master.destroy
+    destroyed = []
+    monkeypatch.setattr(app_instance.master, "destroy", lambda: destroyed.append(True))
+    db_conn = app_instance.db_conn
+
+    try:
+        # So ruft Tk den Handler bei WM_QUERYENDSESSION auf: über das Protokoll.
+        app_instance.master.tk.call(app_instance.master.protocol("WM_SAVE_YOURSELF"))
+        app_instance.shutdown_from_session_end()  # idempotent
+
+        assert destroyed == [True] and flushed == [True]
+        with pytest.raises(sqlite3.ProgrammingError):
+            db_conn.execute("SELECT 1")
+        check = create_connection(db_path)
+        try:
+            types = [r[0] for r in check.execute("SELECT event_type FROM events ORDER BY id").fetchall()]
+            assert types == ["start", "stop"]
+            assert read_heartbeat(check) is None  # sauberes Ende
+        finally:
+            check.close()
+    finally:
+        # Echtes destroy auch bei Fehlschlag (siehe test_on_closing_signal_mode_asks_nothing).
+        orig_destroy()
+
+
+def test_session_end_backdates_stop_when_idle(app_instance, monkeypatch):
+    """Beim Abmelden nach langer Inaktivität (z. B. nächtlicher Update-
+    Neustart) wird der Stop wie beim Idle-Auto-Stop rückdatiert."""
+    import app as app_module
+    from db_helper import create_connection
+
+    app_instance.name_entry.set("idle_logoff")
+    app_instance.project_entry.set("1")
+    app_instance.set_today_date()
+    app_instance.start_session()
+    # Session begann vor 3 h, System seit 2 h unbenutzt, Schwelle 60 min.
+    app_instance._session_started_ts -= 3 * 3600
+    app_instance.idle_timeout_minutes = 60
+    monkeypatch.setattr(app_module, "get_idle_seconds", lambda: 2 * 3600)
+    db_path = app_instance._db_path
+    orig_destroy = app_instance.master.destroy
+    monkeypatch.setattr(app_instance.master, "destroy", lambda: None)
+
+    before = datetime.now()
+    try:
+        app_instance.shutdown_from_session_end()
+    finally:
+        orig_destroy()
+
+    check = create_connection(db_path)
+    try:
+        stop = check.execute("SELECT timestamp FROM events WHERE event_type = 'stop'").fetchone()[0]
+    finally:
+        check.close()
+    stop_dt = datetime.strptime(stop, "%Y-%m-%d %H:%M:%S")
+    assert abs((before - timedelta(hours=2) - stop_dt).total_seconds()) < 5

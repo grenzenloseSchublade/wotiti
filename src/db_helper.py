@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from itertools import groupby
 from sqlite3 import Error
 
-from utils import DATABASE_PATH
+from utils import DATABASE_PATH, elapsed_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,20 @@ def create_connection(db_file: str = DATABASE_PATH) -> sqlite3.Connection | None
         return None
 
 
+def _backup_db_tag(db_path: str) -> str:
+    """Kurze, stabile Kennung einer DB-Installation (Rechnername + Pfad).
+
+    Unterscheidet gleichnamige Datenbanken verschiedener Ordner oder PCs, die
+    in einen gemeinsamen Backup-Ordner sichern. Groß-/Kleinschreibung des
+    Pfads zählt unter Windows nicht (``normcase``).
+    """
+    import hashlib
+    import platform
+
+    key = f"{platform.node().lower()}|{os.path.normcase(os.path.abspath(db_path))}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+
+
 def backup_database_daily(
     conn: sqlite3.Connection | None, db_path: str, keep: int = 7, backup_dir: str = ""
 ) -> str | None:
@@ -77,6 +91,15 @@ def backup_database_daily(
     anderer Datenbanken im selben Ordner bleiben unberührt. ``backup_dir``
     (Einstellung) ersetzt den Standardordner, z. B. durch ein Netzlaufwerk.
 
+    Eigener Ordner (``backup_dir``) kann geteilt sein — mehrere Installationen
+    mit gleichnamiger DB (``wotiti.db`` auf zwei PCs) würden sich dort sonst
+    gegenseitig rotieren, und die zweite übersprünge ihr Tages-Backup, weil
+    „heute" schon existiert. Dort heißen Backups daher
+    ``<name>-<kennung>-YYYY-MM-DD.db`` (Kennung = Hash aus Rechnername und
+    DB-Pfad, siehe ``_backup_db_tag``). Alte Namen ohne Kennung sind dort
+    nicht eindeutig zuzuordnen und bleiben liegen; im Standardordner neben
+    der DB (eindeutig: ein Dateiname je Ordner) bleibt das alte Schema.
+
     Fehler werden nur geloggt (Rückgabe ``None``): ein fehlgeschlagenes
     Backup darf den App-Start nie verhindern.
 
@@ -87,7 +110,10 @@ def backup_database_daily(
     try:
         base_dir = os.path.dirname(os.path.abspath(db_path))
         stem = os.path.splitext(os.path.basename(db_path))[0]
-        backup_dir = backup_dir or os.path.join(base_dir, "backups")
+        default_dir = os.path.join(base_dir, "backups")
+        backup_dir = backup_dir or default_dir
+        if os.path.normcase(os.path.abspath(backup_dir)) != os.path.normcase(default_dir):
+            stem = f"{stem}-{_backup_db_tag(db_path)}"
         target = os.path.join(backup_dir, f"{stem}-{datetime.now().strftime('%Y-%m-%d')}.db")
         if not os.path.exists(target):
             os.makedirs(backup_dir, exist_ok=True)
@@ -1083,7 +1109,7 @@ def log_break_stop(
         stop_dt = ended_at or datetime.now()
         stop_str = stop_dt.strftime(TIMESTAMP_FORMAT)
         start_dt = datetime.strptime(started_at_str, TIMESTAMP_FORMAT)
-        raw_duration = int((stop_dt - start_dt).total_seconds())
+        raw_duration = int(elapsed_seconds(start_dt, stop_dt))
         if raw_duration < 0:
             logger.warning(
                 "Break #%s: Stop (%s) liegt vor Start (%s) — Dauer auf 0 gesetzt.",
@@ -1243,8 +1269,9 @@ def merge_intervals_seconds(intervals) -> float:
 
     Überlappende Intervalle werden zusammengeführt, statt ihre Längen zu
     addieren — so zählt überlappende Zeit nie doppelt, und die Vereinigung von
-    Intervallen, die in ein 24h-Tagesfenster geschnitten wurden, kann strukturell
-    nie über 24h liegen.
+    Intervallen, die in ein Tagesfenster geschnitten wurden, kann strukturell
+    nie über die Tageslänge liegen. Gezählt wird echt vergangene Zeit
+    (``elapsed_seconds``): Umstellungstage haben 23 bzw. 25 h.
     """
     ivs = sorted(iv for iv in intervals if iv[0] is not None and iv[1] is not None and iv[1] > iv[0])
     if not ivs:
@@ -1256,9 +1283,9 @@ def merge_intervals_seconds(intervals) -> float:
             if e > cur_end:
                 cur_end = e
         else:
-            total += (cur_end - cur_start).total_seconds()
+            total += elapsed_seconds(cur_start, cur_end)
             cur_start, cur_end = s, e
-    total += (cur_end - cur_start).total_seconds()
+    total += elapsed_seconds(cur_start, cur_end)
     return total
 
 

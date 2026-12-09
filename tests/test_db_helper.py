@@ -1591,3 +1591,62 @@ def test_fetch_day_events_window_filter_order_limit(db_conn):
     ]
     assert fetch_day_events(db_conn, lo, hi, limit=2) == rows[:2]
     assert fetch_day_events(None, lo, hi) == []
+
+
+def test_backup_shared_folder_two_dbs_same_name(tmp_path):
+    """Zwei gleichnamige DBs (zwei Installationen) sichern in EINEN Ordner:
+    beide bekommen ihr Tages-Backup, die Rotation der einen löscht nie die
+    Backups der anderen; alte Namen ohne Kennung bleiben dort liegen."""
+    from datetime import datetime as _dt
+
+    from db_helper import backup_database_daily
+
+    shared = tmp_path / "netz" / "backups"
+    shared.mkdir(parents=True)
+    (shared / "wotiti-2020-01-01.db").write_bytes(b"alt-unklar")  # Altname: nicht zuordenbar
+    paths = [tmp_path / "pc1" / "wotiti.db", tmp_path / "pc2" / "wotiti.db"]
+    conns = []
+    for p in paths:
+        p.parent.mkdir()
+        conns.append(_make_backup_source_db(p))
+    try:
+        t1 = backup_database_daily(conns[0], str(paths[0]), keep=1, backup_dir=str(shared))
+        t2 = backup_database_daily(conns[1], str(paths[1]), keep=1, backup_dir=str(shared))
+        # Alte Backups beider Installationen anlegen, dann erneut rotieren.
+        tag1 = os.path.basename(t1)[len("wotiti-") : -len("-2020-01-01.db")]
+        tag2 = os.path.basename(t2)[len("wotiti-") : -len("-2020-01-01.db")]
+        (shared / f"wotiti-{tag1}-2020-01-02.db").write_bytes(b"alt1")
+        (shared / f"wotiti-{tag2}-2020-01-02.db").write_bytes(b"alt2")
+        assert backup_database_daily(conns[0], str(paths[0]), keep=1, backup_dir=str(shared)) == t1
+    finally:
+        for c in conns:
+            c.close()
+
+    today = _dt.now().strftime("%Y-%m-%d")
+    assert t1 != t2 and tag1 != tag2
+    assert os.path.isfile(t1) and os.path.isfile(t2)
+    assert t1.endswith(f"-{today}.db") and t2.endswith(f"-{today}.db")
+    assert not (shared / f"wotiti-{tag1}-2020-01-02.db").exists()  # eigenes Altes rotiert
+    assert (shared / f"wotiti-{tag2}-2020-01-02.db").exists()  # fremdes bleibt
+    assert (shared / "wotiti-2020-01-01.db").exists()  # Altname ohne Kennung bleibt
+
+
+def test_backup_shared_folder_same_path_two_machines(tmp_path, monkeypatch):
+    """Gleicher DB-Pfad auf zwei Rechnern (gleicher Nutzername): die Kennung
+    enthält den Rechnernamen — der zweite PC überspringt sein Backup nicht."""
+    import platform
+
+    from db_helper import backup_database_daily
+
+    db_path = tmp_path / "wotiti.db"
+    shared = tmp_path / "shared"
+    conn = _make_backup_source_db(db_path)
+    try:
+        monkeypatch.setattr(platform, "node", lambda: "PC-EINS")
+        a = backup_database_daily(conn, str(db_path), backup_dir=str(shared))
+        monkeypatch.setattr(platform, "node", lambda: "PC-ZWEI")
+        b = backup_database_daily(conn, str(db_path), backup_dir=str(shared))
+    finally:
+        conn.close()
+    assert a != b
+    assert len(list(shared.glob("wotiti-*.db"))) == 2

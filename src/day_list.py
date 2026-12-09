@@ -23,7 +23,7 @@ from db_helper import (
     set_daily_transferred,
 )
 from ui_widgets import _ToolTip, resolve_project_color
-from utils import arbzg_hints, fmt_hours_hm
+from utils import arbzg_hints, elapsed_seconds, fmt_hours_hm
 
 # Wochentags-Kürzel für die Kopfzeile (deutsch, Mo=0).
 _WDAY_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
@@ -189,14 +189,10 @@ class DayListView:
             window_truncated = len(events) == window_limit
             view_iso = view_day.strftime(DATE_FORMAT)
             chronological = bool(app.config.get("entry_list_chronological", False))
-            # Nur Sessions des Anzeigetags behalten: eine Session gehört zum Tag
-            # ihres Starts (ein verwaister Stop zum Tag des Stops) — die
-            # Mitternachts-Session erscheint so vollständig am Starttag.
-            day_sessions_all = [
-                s
-                for s in (app._pair_day_sessions(events) if events else [])
-                if s["sort_ts"] and s["sort_ts"].date() == view_day
-            ]
+            # Nur Sessions behalten, die den Anzeigetag berühren — zugeschnitten
+            # auf den Tag (Mitternachts-Split wie Woche/Monat/Übertragen):
+            # 22:00–02:00 zählt je 2 h auf beide Tage und erscheint auf beiden.
+            day_sessions_all = self._clip_to_day(app._pair_day_sessions(events) if events else [], view_day)
             # Auf das Event-Limit des Anzeigetags kürzen (wie das frühere SQL
             # LIMIT, nur nach dem Paaren): gezählt werden je Session die Events,
             # die am Anzeigetag liegen — der Folgetag-Stop einer Mitternachts-
@@ -265,9 +261,12 @@ class DayListView:
                         self._line_sessions[line_no] = session
 
                 def _range_str(s):
-                    start = s["start_ts"].strftime("%H:%M") if s["start_ts"] else "..."
-                    stop = s["stop_ts"].strftime("%H:%M") if s["stop_ts"] else "..."
-                    return f"{start}–{stop}"
+                    # Tagesanteil; tagübergreifende Teile mit Klartext-Marker.
+                    start = s["day_start"].strftime("%H:%M") if s["day_start"] else "..."
+                    stop = s["day_stop"]
+                    stop = "..." if stop is None else "24:00" if stop.date() != view_day else stop.strftime("%H:%M")
+                    marks = [m for m, on in (("ab Vortag", s["from_prev"]), ("bis Folgetag", s["to_next"])) if on]
+                    return f"{start}–{stop}" + (f" ({', '.join(marks)})" if marks else "")
 
                 def _note_line(note):
                     if note:
@@ -318,7 +317,7 @@ class DayListView:
                             meta = _meta(user, project)
                             bar = self._bar_tag(project)
                             proj_sessions = [ps for ps in user_sessions if ps["project"] == project]
-                            total_h = sum(ps["dur_h"] or 0.0 for ps in proj_sessions)
+                            total_h = sum(ps["day_h"] or 0.0 for ps in proj_sessions)
                             # Kopfzeile trägt die erste Session, damit Doppel-/
                             # Rechtsklick auch auf ihr den Editor bzw. das Menü öffnet.
                             head = [
@@ -345,7 +344,7 @@ class DayListView:
                         for s in user_sessions:
                             meta = _meta(user, s["project"])
                             full, stag = _register(s)
-                            _, dur = app._session_times_str(s)
+                            dur = "läuft" if s["day_h"] is None else fmt_hours_hm(s["day_h"])
                             segs = [
                                 ("▌ ", (self._bar_tag(s["project"]),)),
                                 (f"{_range_str(s)}  ", (stag,)),
@@ -394,21 +393,69 @@ class DayListView:
                     ("base", "dim"),
                 )
 
+    def _clip_to_day(self, sessions: list[dict], view_day) -> list[dict]:
+        """Sessions, die ``view_day`` berühren, als Kopien mit Tagesanteil.
+
+        Zusatzfelder: ``day_start``/``day_stop`` (auf den Tag geschnitten,
+        ``None`` = offen bzw. verwaist), ``day_h`` (echte Stunden des Anteils,
+        ``None`` bei offener Session — zählt wie in Woche/Übertragen nicht
+        zur Summe), ``from_prev``/``to_next`` (Teil einer Mitternachts-
+        Session). Die FIFO-Paarung bleibt unberührt; Editor & Kontextmenü
+        arbeiten weiter mit den echten ``start_ts``/``stop_ts``/IDs.
+        Verwaiste Stops gehören zum Tag des Stops; eine offene Session aus
+        einem Vortag nur, solange sie wirklich läuft.
+        """
+        day_lo = datetime.combine(view_day, datetime.min.time())
+        day_hi = day_lo + timedelta(days=1)
+        now = datetime.now()
+        out = []
+        for s in sessions:
+            start, stop = s["start_ts"], s["stop_ts"]
+            if start is None:
+                if stop is None or stop.date() != view_day:
+                    continue
+            elif start.date() != view_day:
+                running = stop is None and self.app.session_active.get((s["user"], s["project"]), False)
+                end = stop or (now if running else None)
+                if start >= day_hi or end is None or end <= day_lo:
+                    continue
+            day_start = max(start, day_lo) if start else None
+            day_stop = min(stop, day_hi) if stop else None
+            out.append(
+                {
+                    **s,
+                    "day_start": day_start,
+                    "day_stop": day_stop,
+                    "day_h": elapsed_seconds(day_start, day_stop) / 3600.0 if day_start and day_stop else None,
+                    "from_prev": start is not None and start < day_lo,
+                    "to_next": stop is not None and stop > day_hi,
+                }
+            )
+        return out
+
     def _arbzg_hints(self, user: str, user_sessions: list[dict], view_day) -> list[str]:
-        """Hinweise für einen Nutzer/Tag; laufende Session zählt bis jetzt."""
+        """Hinweise für einen Nutzer/Tag; laufende Session zählt bis jetzt.
+
+        Rechnet mit den auf den Tag geschnittenen Intervallen (Mitternachts-
+        Split). Ragt eine Session aus dem Vortag herein, endete die Arbeit
+        frühestens um 00:00 — die Ruhezeit zählt dann ab ihrem Ende.
+        """
         app = self.app
         cfg = app.config
         if not cfg.get("arbzg_hints", True) or not user_sessions:
             return []
-        now = datetime.now()
+        day_lo = datetime.combine(view_day, datetime.min.time())
+        now = min(datetime.now(), day_lo + timedelta(days=1))
         intervals = []
         for s in user_sessions:
-            start, stop = s.get("start_ts"), s.get("stop_ts")
+            start, stop = s.get("day_start"), s.get("day_stop")
             if start and stop is None and app.session_active.get((s["user"], s["project"]), False):
                 stop = now
             if start and stop:
                 intervals.append((start, stop))
         prev = get_last_stop_on_day(app.db_conn, user, view_day - timedelta(days=1))
+        if any(s.get("from_prev") for s in user_sessions):
+            prev = max(prev or day_lo, day_lo)
         return arbzg_hints(
             intervals,
             prev,

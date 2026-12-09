@@ -20,7 +20,7 @@ import polars as pl
 # importiert (kosten >1s Startzeit), sondern lokal in den perform_*-Funktionen
 # — das Modul muss auch ohne diese Pakete importierbar sein.
 from db_helper import merge_intervals_seconds, pair_sessions_lifo
-from utils import is_non_workday, load_config, round_hours_to_minutes
+from utils import elapsed_seconds, is_non_workday, load_config, round_hours_to_minutes
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def _paired_sessions(group) -> list[tuple[datetime, datetime]]:
 
 def _paired_durations_hours(group):
     """Dauern (in Stunden) der LIFO-gepaarten Sessions einer Gruppe."""
-    return [(stop_ts - start_ts).total_seconds() / 3600 for start_ts, stop_ts in _paired_sessions(group)]
+    return [elapsed_seconds(start_ts, stop_ts) / 3600 for start_ts, stop_ts in _paired_sessions(group)]
 
 
 def _merged_total_hours(group) -> float:
@@ -514,7 +514,7 @@ def calculate_project_switches(data):
         for row in events.iter_rows(named=True):
             if row["event_type"] == "start":
                 if current_project and current_project != row["project"] and last_stop is not None:
-                    pause_minutes = (row["timestamp"] - last_stop).total_seconds() / 60
+                    pause_minutes = elapsed_seconds(last_stop, row["timestamp"]) / 60
                     switches.append(
                         {
                             "user": user,
@@ -987,7 +987,7 @@ def calculate_hour_weekday_matrix(data) -> pl.DataFrame:
             while cursor < stop_ts:
                 hour_end = _dt.combine(cursor.date(), _dt.min.time()) + _td(hours=cursor.hour + 1)
                 chunk_end = min(hour_end, stop_ts)
-                seconds = (chunk_end - cursor).total_seconds()
+                seconds = elapsed_seconds(cursor, chunk_end)
                 if seconds > 0:
                     key = (cursor.weekday(), cursor.hour)
                     bucket[key] = bucket.get(key, 0.0) + seconds / 3600.0
