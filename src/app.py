@@ -118,6 +118,7 @@ from utils import (
     parse_time_range,
     parse_ui_date,
     prewarm_holiday_cache,
+    refresh_autostart,
     round_hours_to_minutes,
     save_config,
     target_hours_for,
@@ -206,6 +207,7 @@ class App:
         self._stats_dashboard_pending = False
         self.config = load_config()
         self._db_path = self.config.get("database_path", DATABASE_PATH)
+        refresh_autostart()
         # Feiertags-Cache im Hintergrund vorwärmen — der erste is_holiday-Aufruf
         # (Wochenansicht) würde sonst Import + Jahres-Map im UI-Thread aufbauen.
         prewarm_holiday_cache(

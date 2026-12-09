@@ -70,6 +70,62 @@ def test_load_config_non_dict_root_falls_back_and_keeps_backup():
         assert json.load(f) == ["kaputt"]
 
 
+def _isolated_data_dir(tmp_path, monkeypatch, name="new"):
+    data = tmp_path / name / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(utils, "PATH_TO_DATA", str(data))
+    monkeypatch.setattr(utils, "DATABASE_PATH", str(data / "app_database.db"))
+    monkeypatch.setattr(utils, "CONFIG_PATH", str(data / "config.json"))
+    return data
+
+
+def test_database_path_inside_data_dir_is_saved_relative(tmp_path, monkeypatch):
+    """Nach einem Update (data-Ordner in neuen Programmordner kopiert) muss die
+    config.json auf die DB im neuen Ordner zeigen, nicht still auf die alte."""
+    data = _isolated_data_dir(tmp_path, monkeypatch)
+    outside = tmp_path / "elsewhere" / "work.db"
+    cfg = dict(DEFAULT_CONFIG, database_path=str(data / "app_database.db"))
+    utils.save_config(cfg)
+    assert json.loads((data / "config.json").read_text(encoding="utf-8"))["database_path"] == "app_database.db"
+    assert cfg["database_path"] == str(data / "app_database.db")  # Aufrufer-Dict unverändert
+    assert load_config()["database_path"] == os.path.normpath(str(data / "app_database.db"))
+
+    utils.save_config(dict(cfg, database_path=str(outside)))
+    assert json.loads((data / "config.json").read_text(encoding="utf-8"))["database_path"] == str(outside)
+
+
+def test_legacy_absolute_default_path_of_old_install_is_remapped(tmp_path, monkeypatch):
+    data = _isolated_data_dir(tmp_path, monkeypatch)
+    (data / "app_database.db").touch()
+    old = tmp_path / "old" / "data" / "app_database.db"
+    custom = tmp_path / "cloud" / "zeiten.db"
+    cfg = {k: v for k, v in DEFAULT_CONFIG.items() if k != "db_path_version"}
+
+    (data / "config.json").write_text(json.dumps(dict(cfg, database_path=str(old))), encoding="utf-8")
+    assert load_config()["database_path"] == str(data / "app_database.db")
+
+    # Bewusst gewählte eigene DB bleibt; ebenso jeder Pfad nach der Migration.
+    (data / "config.json").write_text(json.dumps(dict(cfg, database_path=str(custom))), encoding="utf-8")
+    assert load_config()["database_path"] == str(custom)
+    (data / "config.json").write_text(
+        json.dumps(dict(cfg, database_path=str(old), db_path_version=2)), encoding="utf-8"
+    )
+    assert load_config()["database_path"] == str(old)
+
+
+def test_autostart_follows_update_but_not_source_run(tmp_path):
+    old_exe = tmp_path / "old" / "wotiti.exe"
+    old_exe.parent.mkdir()
+    old_exe.touch()
+    new_cmd = f'"{tmp_path / "new" / "wotiti.exe"}"'
+    assert utils.autostart_needs_update(f'"{old_exe}"', new_cmd, frozen=True)
+    assert not utils.autostart_needs_update(f'"{old_exe}"', '"python.exe" "main.py"', frozen=False)
+    assert not utils.autostart_needs_update(new_cmd, new_cmd, frozen=True)
+    assert not utils.autostart_needs_update(None, new_cmd, frozen=True)
+    gone = f'"{tmp_path / "deleted" / "wotiti.exe"}"'
+    assert utils.autostart_needs_update(gone, '"python.exe" "main.py"', frozen=False)
+
+
 # --- Arbeitstage / Feiertage --------------------------------------------------
 
 

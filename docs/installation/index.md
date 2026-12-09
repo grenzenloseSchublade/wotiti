@@ -82,8 +82,8 @@ Das Release-ZIP enthält eine **leere** Datenbank. Deshalb nie über die alte In
 2. Den alten Ordner `data` **sichern** (z. B. als ZIP kopieren).
 3. Die neue Version in einen **neuen Ordner** entpacken (siehe [Option 1](#vorgebaute-binaerdatei)).
 4. Den alten Ordner `data` in den neuen Ordner `wotiti` kopieren und die vorhandenen Dateien ersetzen.
-5. Die neue Version starten und prüfen: **Extras → Einstellungen... → Daten → „Aktive Datenbank“** muss im **neuen** Ordner liegen. Zeigt sie noch auf den alten Ordner (der Pfad wird absolut in `config.json` gespeichert), über **Datei → Datenbank laden...** die Datei `data\app_database.db` im neuen Ordner wählen.
-6. Nur falls genutzt: „Mit Windows starten“ einmal aus- und wieder einschalten (Speichern dazwischen), damit der Autostart auf die neue `wotiti.exe` zeigt.
+5. Die neue Version starten. Sie nutzt automatisch die Datenbank im **neuen** Ordner und stellt einen vorhandenen Eintrag „Mit Windows starten“ auf die neue `wotiti.exe` um. Zur Kontrolle: **Extras → Einstellungen... → Daten → „Aktive Datenbank“**.
+6. Nur bei Updates von Versionen vor v2.6.0 mit einer Datenbank, die bewusst im `data`-Ordner einer **anderen** Installation liegt: diese über **Datei → Datenbank laden...** erneut wählen.
 7. Läuft alles, kann der alte Ordner gelöscht werden.
 
 !!! tip "Datenbank außerhalb des Programmordners"

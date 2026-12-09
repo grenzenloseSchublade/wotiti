@@ -188,6 +188,8 @@ DEFAULT_CONFIG = {
     # Schema der Anbieter-Werte: 1 = alt ("openai" hieß »OpenAI-kompatibel /
     # lokal«), 2 = vier Anbieter. load_config setzt fehlend → 1 (Migration).
     "ai_provider_version": 2,
+    # 2 = database_path im eigenen data-Ordner wird relativ gespeichert.
+    "db_path_version": 2,
 }
 
 
@@ -378,6 +380,7 @@ def _validate_config(cfg: dict) -> dict:
     if not isinstance(out.get("database_path"), str) or not out["database_path"].strip():
         logger.warning("Config: 'database_path' ungültig (%r) — verwende Default.", out.get("database_path"))
         out["database_path"] = DEFAULT_CONFIG["database_path"]
+    out["database_path"] = _resolve_db_path(out["database_path"])
     # Feiertags-/Wochenend-Felder.
     for key in ("holiday_country", "holiday_subdiv"):
         v = out.get(key, DEFAULT_CONFIG[key])
@@ -435,6 +438,51 @@ def _coerce_balance_start(date_value, hours_value) -> tuple[str, float]:
     return start, hours
 
 
+def _resolve_db_path(path: str) -> str:
+    """Relativer Pfad (so gespeichert, wenn die DB im data-Ordner liegt) → absolut."""
+    if os.path.isabs(path):
+        return path
+    return os.path.normpath(os.path.join(PATH_TO_DATA, path))
+
+
+def _portable_db_path(path: str) -> str:
+    """Liegt die DB im data-Ordner dieser Installation, relativ dazu speichern.
+
+    So zeigt eine mitkopierte config.json nach einem Update (neuer Ordner)
+    auf die DB im neuen Ordner statt still auf die im alten.
+    """
+    try:
+        rel = os.path.relpath(os.path.abspath(path), PATH_TO_DATA)
+    except ValueError:  # anderes Laufwerk (Windows)
+        return path
+    if rel == os.curdir or rel.startswith(os.pardir) or os.path.isabs(rel):
+        return path
+    return rel
+
+
+def _migrate_legacy_db_path(path: str) -> str:
+    """Alt-Config (absoluter Pfad): Standard-DB einer anderen Installation → eigene.
+
+    Bis v2.6.0 stand auch der Standardpfad absolut in der config.json. Wurde
+    der data-Ordner beim Update in einen neuen Programmordner kopiert, zeigte
+    er weiter auf ``<alter Ordner>/data/app_database.db``. Solche Pfade auf die
+    eigene ``data/app_database.db`` umbiegen, sofern diese existiert.
+    """
+    own = os.path.abspath(DATABASE_PATH)
+    full = os.path.abspath(path)
+    if os.path.normcase(full) == os.path.normcase(own):
+        return own
+    parent = os.path.dirname(full)
+    if (
+        os.path.basename(full).lower() == os.path.basename(own).lower()
+        and os.path.basename(parent).lower() == "data"
+        and os.path.isfile(own)
+    ):
+        logger.info("Datenbankpfad einer anderen Installation (%s) → %s", full, own)
+        return own
+    return path
+
+
 def _coerce_target_hours(value) -> list[float]:
     """Sollstunden-Liste (7 Werte, 0–24 h) prüfen; sonst Default."""
     try:
@@ -462,9 +510,14 @@ def load_config() -> dict:
             # (WeekView-Farbzuweisung) DEFAULT_CONFIG prozessweit.
             # Alt-Config ohne Schema-Marker → Anbieter-Migration (_validate_config).
             cfg.setdefault("ai_provider_version", 1)
+            cfg.setdefault("db_path_version", 1)
             for key, value in DEFAULT_CONFIG.items():
                 cfg.setdefault(key, copy.deepcopy(value))
-            return _validate_config(cfg)
+            out = _validate_config(cfg)
+            if out.get("db_path_version") != 2:
+                out["database_path"] = _migrate_legacy_db_path(out["database_path"])
+                out["db_path_version"] = 2
+            return out
         except (json.JSONDecodeError, OSError, ValueError) as e:
             logger.warning("config.json konnte nicht gelesen werden (%s) — Defaults.", e)
             # Kaputte Datei sichern, bevor das nächste save_config sie mit
@@ -480,9 +533,12 @@ def load_config() -> dict:
 def save_config(config: dict) -> None:
     """Speichert die Konfiguration in config.json (atomar via tmp + rename)."""
     os.makedirs(PATH_TO_DATA, exist_ok=True)
+    data = dict(config)
+    if isinstance(data.get("database_path"), str) and data["database_path"].strip():
+        data["database_path"] = _portable_db_path(data["database_path"])
     tmp_path = CONFIG_PATH + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=4, ensure_ascii=False)
+        json.dump(data, f, indent=4, ensure_ascii=False)
         f.flush()
         with contextlib.suppress(OSError):
             os.fsync(f.fileno())
@@ -998,17 +1054,54 @@ def _autostart_command() -> str:
     return f'"{pyw if os.path.isfile(pyw) else exe}" "{main}"'
 
 
-def get_autostart() -> bool:
+def _read_autostart() -> str | None:
+    """Eingetragener Autostart-Befehl oder None."""
     if not autostart_supported():
-        return False
+        return None
     import winreg  # noqa: PLC0415
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
-            winreg.QueryValueEx(key, _RUN_VALUE)
-            return True
+            value, _ = winreg.QueryValueEx(key, _RUN_VALUE)
+            return str(value)
     except OSError:
+        return None
+
+
+def get_autostart() -> bool:
+    return _read_autostart() is not None
+
+
+def _command_target(command: str) -> str:
+    """Programmpfad aus einem Autostart-Befehl (erstes, ggf. gequotetes Token)."""
+    command = command.strip()
+    if command.startswith('"'):
+        return command[1:].split('"', 1)[0]
+    return command.split(" ", 1)[0]
+
+
+def autostart_needs_update(current: str | None, wanted: str, frozen: bool) -> bool:
+    """Soll ein vorhandener Autostart-Eintrag auf diese Installation zeigen?
+
+    Ja, wenn das eingetragene Programm fehlt (alter Ordner gelöscht) oder wenn
+    beide Seiten die EXE sind (Update in neuen Ordner: die zuletzt gestartete
+    EXE gewinnt). Ein Start aus dem Quellcode übernimmt keinen EXE-Eintrag.
+    """
+    if not current or current == wanted:
         return False
+    target = _command_target(current)
+    if not os.path.isfile(target):
+        return True
+    return frozen and os.path.basename(target).lower() == "wotiti.exe"
+
+
+def refresh_autostart() -> None:
+    """Vorhandenen Autostart-Eintrag nach einem Update auf diese EXE umstellen."""
+    current = _read_autostart()
+    wanted = _autostart_command()
+    if autostart_needs_update(current, wanted, getattr(sys, "frozen", False)):
+        logger.info("Autostart zeigte auf %s — umgestellt.", current)
+        set_autostart(True)
 
 
 def set_autostart(enabled: bool) -> bool:
