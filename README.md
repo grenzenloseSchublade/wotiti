@@ -1,6 +1,6 @@
 # WoTiTi - Work Time Tracker and Insights
 
-**[Zur Dokumentation](https://grenzenloseSchublade.github.io/wotiti/)** | [Jetzt herunterladen](https://github.com/grenzenloseSchublade/wotiti/releases) | [Bugs berichten](https://github.com/grenzenloseSchublade/wotiti/issues)
+**[Zur Dokumentation](https://grenzenloseSchublade.github.io/wotiti/)** | [Jetzt herunterladen](https://github.com/grenzenloseSchublade/wotiti/releases/latest) | [Bugs berichten](https://github.com/grenzenloseSchublade/wotiti/issues)
 
 ---
 
@@ -31,9 +31,10 @@ WoTiTi ist eine lokal ausführbare Desktop-Anwendung zur Erfassung von Arbeitsze
 - **Abwesenheiten** (Urlaub, Krank, Frei/Gleitzeittag; auch halbe Tage und Zeiträume) — senken das Soll bzw. bauen Gleitzeit ab
 - **Übertragen-Ansicht** (`Strg+U`): ein Tag, eine Zeile je Projekt, optional gerundet, Zeile/Tag kopieren, abhaken
 - Optionaler **KI-Assistent**: Stichpunkte → Buchungstext (Claude, GPT, andere OpenAI-kompatible Dienste oder lokal via Ollama/LM Studio; Vorschau vor dem Senden, Schlüssel DPAPI-verschlüsselt)
-- Sanfte **Erinnerungen** (kein Timer läuft / offene Übertragungen) und passive **Arbeitszeitgesetz-Hinweise**
+- Sanfte **Erinnerungen** (kein Timer läuft / offene Übertragungen / Arbeitstage ohne Eintrag) und passive **Arbeitszeitgesetz-Hinweise**
 - Projekt-Schnellwahl `Strg+1…9`, Autostart mit Windows, konfigurierbarer Backup-Ordner
-- Native Menüleiste (Datei/Ansicht/Extras/Hilfe); sichtbare Buttons nur Start/Pause/Stop/Mini
+- Projekt und Benutzer als **Auswahllisten** (neue über „Neu...“ bzw. Menü **Datei**)
+- Native Menüleiste (Datei/Sitzung/Ansicht/Extras/Hilfe); Buttonzeile nur Start/Pause/Stop/Mini
 - Benutzer/Projekte in den Einstellungen **archivierbar** (ausblenden statt löschen — Daten bleiben erhalten)
 - Feiertags- und Wochenend-Erkennung (konfigurierbar: Land, Region)
 - Dashboard für deskriptive und visuelle Auswertungen, inkl. **KW-Report** (Projekt × Wochentag in H:MM mit Übertragen-Status — die Ansicht für den Wochen-Übertrag ins Firmensystem)
@@ -43,10 +44,12 @@ WoTiTi ist eine lokal ausführbare Desktop-Anwendung zur Erfassung von Arbeitsze
 
 ### Vorgebaute Binärdatei (einfachste Methode)
 
-**[Releases – neueste Version herunterladen](https://github.com/grenzenloseSchublade/wotiti/releases)**  
-Dort finden sich die aktuellen ZIP-Pakete für Linux x64 und Windows x64 (Dateinamen enthalten die Versionsnummer, z. B. `wotiti_2_3_0-*`).
+**[Neueste Version herunterladen](https://github.com/grenzenloseSchublade/wotiti/releases/latest)**  
+Dort liegen die ZIP-Pakete für Windows x64 und Linux x64 (`wotiti_<version>-win-x64.zip` bzw. `wotiti_<version>-linux-x64.zip`, z. B. `wotiti_2_6_0-win-x64.zip`).
 
-Entpacken → Ausführen. Fertig!
+Entpacken → im Ordner `wotiti` die `wotiti.exe` (Linux: `./wotiti`) starten. Fertig!
+
+**Update:** Neue Version in einen **neuen** Ordner entpacken (nie über die alte Installation — das ZIP enthält eine leere Datenbank), WoTiTi beenden und den alten Ordner `data` (Datenbank, `config.json`, Backups) in den neuen kopieren — vorher sichern. Den Prüfschritt nach dem ersten Start beschreibt die [Installationshilfe → Update](https://grenzenloseSchublade.github.io/wotiti/installation/#update).
 
 ### Aus Quellcode
 
@@ -57,6 +60,8 @@ uv sync --extra stats      # --extra stats wird für das Insights-Dashboard ben�
 uv run python src/main.py
 ```
 
+Für Entwicklung (Tests, Lint, Build) alle Extras installieren: `uv sync --all-extras`.
+
 ### Dev Container (Docker / VS Code / Cursor)
 
 Für eine reproduzierbare Entwicklungsumgebung: **Ordner `wotiti` öffnen** (Repository-Wurzel mit `pyproject.toml`), nicht nur ein beliebiges Elternverzeichnis. Anschließend in der Command Palette „Dev Containers: Reopen in Container“ wählen. Die Konfiguration liegt unter [`.devcontainer/`](.devcontainer/).
@@ -66,6 +71,8 @@ Für eine reproduzierbare Entwicklungsumgebung: **Ordner `wotiti` öffnen** (Rep
 - Optionale Variablen sind in [`.env.example`](.env.example) beschrieben.
 
 ### Build
+
+Release-Pakete baut GitHub Actions automatisch beim Push eines Versions-Tags `v*` (siehe [`README_RELEASE.md`](README_RELEASE.md)). Lokal geht es weiterhin per Skript (Ergebnis: `dist/wotiti/`):
 
 Build unter Linux:
 ```bash
@@ -104,23 +111,19 @@ WoTiTi ist damit als kompaktes, lokal betriebenes System zur Erfassung und Analy
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  01:23:45      [Hans]      Projekt: 1           05:00    │
-│  Σ 42:15:30                               ▮▮ 00:15:00   │
+│  01:23:45      Läuft · Projekt A                Woche ›  │
+│  Tag 6:30 · KW 32:15                     Pause: 00:15:00 │
 └──────────────────────────────────────────────────────────┘
-   ▲ Tageszeit    ▲ User      ▲ Projekt   ▲ Pause-Timer
-   (rot, groß)                             (blau)
-
-Zeile 2 (kompakt, Tooltip bei Hover):
-   Σ = Gesamte Projektzeit (alle Tage)
-  ▮▮ = Summe der Pausen am gewählten Kalendertag
+   ▲ Projektzeit am gewählten Tag
+     (grau = Leerlauf, grün = läuft, gelb = Pause)
 ```
 
-Der Timer zeigt primär die **Tagesarbeitszeit** für das **im Datumsfeld gewählte Datum** (nicht nur „heute“). **Σ** bleibt die **Gesamtzeit des Projekts über alle Tage**. **▮▮** ist die **Tages-Pausensumme** für dasselbe gewählte Datum. Weitere Tooltips u. a. am Button **Auswertung** (Status Farbe) und am Pause-Timer.
+Der große Timer zeigt die Zeit des **gewählten Projekts** am **im Datumsfeld gewählten Tag** (nicht nur „heute“), daneben Status und Projekt. Die Zeile darunter summiert **alle Projekte** für Tag und Kalenderwoche (Tooltip: Projekt-Gesamtzeit über alle Tage); rechts steht die **Pausensumme** des Tages. Während einer Pause erscheint oben rechts der Pausen-Countdown.
 
 **Datumsfeld (TT-MM-JJJJ, Eingabe auch 26.05.2026 oder 26.5.)**  
-Steuert die **Ereignisliste** (nur Einträge dieses Tages) und die **angezeigten Tageswerte** (Haupttimer, ▮▮). Nach **Enter** oder beim Verlassen des Felds wird neu geladen; **Heute** setzt auf den aktuellen Tag und aktualisiert sofort. Ist ein **anderer Tag** gewählt, erscheint das Datumsfeld **leicht gelb** hinterlegt. Der **Live-Zähler** (laufende Session) läuft nur, wenn **heute** angezeigt wird; für vergangene Tage sieht man den gespeicherten Stand aus der Datenbank. Manuelles Neuladen über **F5** (bzw. Menü **Ansicht → Neu laden**). Nach **Bearbeiten/Löschen** eines Listeneintrags werden die Zeiten ebenfalls neu berechnet.
+Steuert die **Ereignisliste** (nur Einträge dieses Tages) und die **angezeigten Tageswerte** (Timer, Tag-/KW-Summe, Pausensumme). Nach **Enter** oder beim Verlassen des Felds wird neu geladen; **Heute** setzt auf den aktuellen Tag und aktualisiert sofort. Ist ein **anderer Tag** gewählt, erscheint das Datumsfeld **leicht gelb** hinterlegt. Der **Live-Zähler** (laufende Session) läuft nur, wenn **heute** angezeigt wird; für vergangene Tage sieht man den gespeicherten Stand aus der Datenbank. Manuelles Neuladen über **F5** (bzw. Menü **Ansicht → Neu laden**). Nach **Bearbeiten/Löschen** eines Listeneintrags werden die Zeiten ebenfalls neu berechnet.
 
-**Mini-Modus** (▽/△): Kompakte Always-on-top Ansicht mit Tageszeit, Drag-Support und persistenter Position.
+**Mini-Modus** (▽ Mini / △): Kompakte Always-on-top Ansicht mit Tageszeit, Drag-Support und persistenter Position.
 
 **Wochen- und Monatsansicht**: „Woche ›" in der Timer-Kachel blendet statt der Tagesliste die Kalenderwoche (Mo–So) als Balkendiagramm ein; „Woche | Monat" schaltet auf einen Monatskalender um. Klick auf einen Tag öffnet die Übertragen-Ansicht, Klick auf ein Projekt in der Legende filtert die Woche. Wochenenden grau, Feiertage rot (Land/Region konfigurierbar). Die Monatsübersicht zeigt Tagessummen, fehlende Arbeitstage, KW-Summen, Monats-Soll/Saldo und optional den laufenden Gleitzeit-Saldo.
 
@@ -140,21 +143,21 @@ Ein erneuter Start der Anwendung (EXE/App unter Windows/Linux) beendet sich und 
 
 - Drei-Zustands-Logik für Arbeitssitzungen: Start, Pause, Stop
 - Mehrbenutzer-Unterstützung mit Dropdown-Auswahl
-- Projektbasierte Zeiterfassung mit Combobox (intelligentes Caching)
+- Projektbasierte Zeiterfassung: Projekt per Auswahlliste (Buchstaben-Schnellwahl, `Strg+1…9`), neue Projekte über „Neu...“ mit Namensprüfung
 - Benutzer-/Projekt-Verwaltung in den Einstellungen: Einträge archivieren (ausblenden) und wieder einblenden — Daten bleiben vollständig erhalten
 - Tagesnotizen (max. 44 Wörter) und „übertragen"-Status pro Projekt/Tag
 - Ereignisliste umschaltbar (nach Projekt gruppiert ⟷ chronologisch), Dauern als H:MM
 - Session-Bearbeitung per Doppelklick; manuelle Nacherfassung für vergangene Tage
 - Auto-Stop bei Inaktivität (rückdatiert) und Standby-Erkennung (Session endet automatisch, Stop vor dem Standby)
-- **Tastenkürzel**: `Strg+S` Start, `Strg+E` Stop, `Strg+P` Pause, `Strg+M` Mini-Modus, `Strg+←/→` Tag zurück/vor, `Strg+T` Heute, `Strg+N` Notiz, `Strg+G` übertragen, `Strg+Umschalt+N` Zeit nachtragen, `Strg+Z` Rückgängig, `F5` Neu laden
+- **Tastenkürzel**: `Strg+S` Start, `Strg+E` Stop, `Strg+P` Pause, `Strg+M` Mini-Modus, `Strg+←/→` Tag zurück/vor, `Strg+T` Heute, `Strg+N` Notiz, `Strg+G` übertragen, `Strg+Umschalt+N` Zeit nachtragen, `Strg+U` Übertragen-Ansicht, `Strg+1…9` Projekt 1–9, `Strg+Z` Rückgängig, `F5` Neu laden (wirken, solange ein WoTiTi-Fenster den Fokus hat, auch im Mini-Modus; keine globalen Hotkeys)
 - Projektwechsel per Dropdown auch bei laufender Session; Projekte per Rechtsklick umbenennen/zusammenführen/ausblenden
-- **Einstellungen**: Datenbank, Defaults, Dashboard-Port, Theme, Feiertags-Land/-Region, Listen-Darstellung, Pomodoro & Pausen, Idle-Timeout, Sound, Verwaltung (Benutzer/Projekte archivieren), Logdatei
-- Native Menüleiste (Datei/Ansicht/Extras/Hilfe); In-App-Konsole einklappbar mit Zeilen-Limit
+- **Einstellungen** in 5 Reitern (Erfassung, Anzeige, Pomodoro, Übertragen & KI, Daten): u. a. Standards, Auto-Stop, Sollzeit, Gleitzeit, Erinnerungen, Mit Windows starten, Listen-Darstellung, Feiertage, Dashboard-Port und -Farbschema, Pomodoro & Sound, Rundung, KI-Assistent, Datenbank, Backup, Verwaltung (Benutzer/Projekte archivieren), Logdatei
+- Native Menüleiste (Datei/Sitzung/Ansicht/Extras/Hilfe); In-App-Konsole einklappbar mit Zeilen-Limit
 - Persistente Konfiguration (`data/config.json`)
-- SQLite-Datenbankintegration (users, projects, events, break_events, daily_notes)
+- SQLite-Datenbankintegration (users, projects, events, break_events, daily_notes, absences)
 - Separate Break-Tabellenlogik für manuelle und Pomodoro-Pausen
 - Automatische Bereinigung verwaister Sessions und Pausen nach unsauberem Beenden
-- Echtzeit-Timer-Anzeige (Tageszeit bezogen auf gewähltes Datum, Σ gesamt, ▮▮ Pausen am gewählten Tag)
+- Echtzeit-Timer-Anzeige (Projektzeit am gewählten Tag, Tag-/KW-Summe aller Projekte, Pausensumme)
 - Wochenansicht: Balkendiagramm Mo–So mit Wochennavigation (‹ ›), Projektfilter und Wochen-Übertragen-Häkchen; Monatsübersicht als Kalender
 - Feiertags-Erkennung in der Wochenansicht (rot markiert, Land/Region konfigurierbar)
 - Wochenend-/Feiertags-Filter für Dashboard-Statistiken (Durchschnitte, Trends)
@@ -165,14 +168,16 @@ Ein erneuter Start der Anwendung (EXE/App unter Windows/Linux) beendet sich und 
 ### Analysekomponente (Work Time Insights)
 - Datenaufbereitung mit **Polars** (schnelle, speichereffiziente Tabellenoperationen)
 - Durchgehend **deutschsprachige** Oberfläche (Titel, Achsen, UI-Elemente)
-- **Theme-System**: Modern (Cyan/Pink/Gelb) & Synthwave — umschaltbar in den Einstellungen
+- **Farbschemata**: Modern (Cyan/Pink/Gelb) & Synthwave — umschaltbar unter Einstellungen › Anzeige (wirksam nach Neustart von WoTiTi)
 - Eigenes Plotly-Template `wotiti` mit definierter Farbpalette und Layoutvorgaben
 - 5 Tab-Bereiche: **KW-Report**, Übersicht, Grundlagen, Projekte & Muster, Zeitreihen
 - **KW-Report**: Kalenderwochen-Matrix Projekt × Mo–So in **H:MM** mit ✓ (übertragen), Notiz-Markern und Offen-Hinweis — die Ansicht für den Wochen-Übertrag ins Firmensystem
 - Zeiten in Tooltips/Beschriftungen durchgängig als **H:MM** (identisch zur App)
 - Globale Filter (Datum mit Schnellwahl „Diese/Letzte Woche/Alles", Projekte, Wochenenden) — sessionsicher angewandt (Mitternachts-Sessions bleiben ganz)
 - Interaktive Datenvisualisierung, Arbeitsmuster- und Zeitreihen-Analysen
+- CSV-Export der gefilterten Daten
 - Single-User-freundlich: Vergleichs-Controls erscheinen nur bei mehreren Benutzern
+- Start über **Extras → Auswertung (Dashboard)**: Der Server startet erst bei Bedarf, der Browser öffnet `http://127.0.0.1:8052` (bzw. den nächsten freien Port)
 
 ## Projektstruktur
 
@@ -205,7 +210,10 @@ wotiti/
 │       ├── style.css        # Dashboard-Styles
 │       ├── wotiti.ico       # App-/Taskbar-Icon
 │       └── wotiti_preview.png
-├── data/                    # Laufzeitdaten (DBs, config.json, sounds, Log)
+├── data/                    # Laufzeitdaten (app_database.db, config.json, backups/, sounds, Log)
+├── scripts/                 # Demo-DB-Generator, optionale Datums-Migration
+├── docs/ + mkdocs.yml       # Dokumentations-Webseite (GitHub Pages)
+├── .github/                 # CI-, Release- und Doku-Workflows, Release-Notizen
 ├── tests/
 │   ├── conftest.py             # Isoliert Config + DB je Test
 │   ├── test_app.py             # Hauptfenster: Sitzungen, Paarung, Editor, Notizen, Idle/Standby
@@ -239,6 +247,7 @@ Die Anwendung arbeitet mit logisch getrennten Datentypen:
 - `events` für Arbeitsphasen
 - `break_events` für Pausenphasen und Pomodoro-bezogene Unterbrechungen
 - `daily_notes` für Tagesnotizen je Benutzer/Projekt/Tag inkl. Übertragungsstatus (`transferred`, `transferred_at`)
+- `absences` für Abwesenheiten je Benutzer/Tag (Urlaub, Krank, Frei; ganzer oder halber Tag)
 
 Für Pausen werden zusätzlich fachliche Metadaten gespeichert, darunter:
 
@@ -253,26 +262,29 @@ Dadurch lassen sich Arbeitszeit, Pausenverhalten und Pomodoro-Rhythmus analytisc
 
 ## Qualitätssicherung
 
-- Linting mit `ruff`
+- Linting und Formatprüfung mit `ruff`
 - atomare Schreibvorgänge für `config.json`
 - Log-Rotation nach `data/wotiti.log`
 - Tests für GUI- und Datenbanklogik unter `tests/`
+- CI (`.github/workflows/ci.yml`): `ruff check`, `ruff format --check` und `pytest` unter Xvfb auf Python 3.10 und 3.13
 
 ```bash
-ruff check src/ tests/
-python -m pytest tests/ -v
+uv sync --all-extras
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest tests/ -q      # unter Linux ohne Display: xvfb-run -a uv run pytest tests/ -q
 ```
 
 ## Konfiguration
 
-Die Laufzeitkonfiguration wird in `data/config.json` gespeichert (Standardwerte in `src/utils.py`, `DEFAULT_CONFIG`).
+Die Laufzeitkonfiguration wird in `data/config.json` gespeichert (Standardwerte in `src/utils.py`, `DEFAULT_CONFIG`). Der Ordner `data` liegt bei der EXE neben `wotiti.exe`, beim Start aus dem Quellcode in der Repository-Wurzel; dort liegen auch `app_database.db`, `backups/` und `wotiti.log`.
 
 Wichtige Konfigurationsschlüssel:
 
-- `database_path` – aktive Datenbank
+- `database_path` – aktive Datenbank (absoluter Pfad)
 - `default_user`, `default_project` – Standardbenutzer (Default: Windows-Anmeldename) / -projekt (`""` = zuletzt genutztes, gemerkt in `last_project`)
 - `dashboard_port` – Port des Insights-Dashboards (bei Konflikt werden Folgeports probiert)
-- `theme` – Dashboard-Theme (`Modern` / `Synthwave`)
+- `theme` – Farbschema des Dashboards (`Modern` / `Synthwave`)
 - `pomodoro_*` – Pomodoro-/Pausen-Parameter (Arbeits-/Pausenlängen, Auto-Pause, Sound)
 - `pomodoro_sound_local_path` – Sounddatei; `mini_window_position`, `window_geometry` – Fenster-Positionen
 - `idle_timeout_minutes` – Auto-Stop bei Inaktivität (Default 60, `0` = aus)
@@ -293,14 +305,12 @@ Wichtige Konfigurationsschlüssel:
 
 - Timestamp-Konvertierung bei ungewöhnlichen Formaten
 - CPU-Last bei komplexen Dashboard-Analysen
-- Port-Änderungen werden erst nach Neustart wirksam
-- Theme-Umschaltung erfordert Neustart des Dashboards
+- Port- und Farbschema-Änderungen werden erst nach einem Neustart von WoTiTi wirksam
 
 ## Geplante Erweiterungen
 
-- Export-Funktionen für Analysen
+- Weitere Export-Funktionen für Analysen (über den CSV-Export hinaus)
 - Endnutzer-Docker-Image (optional; Entwicklung: siehe Dev Container oben)
-- Weitere Build-/Release-Automatisierung
 
 ## Mitwirkung
 

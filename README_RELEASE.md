@@ -27,7 +27,15 @@ git tag v<VERSION>
 git push origin v<VERSION>
 ```
 
-Der Workflow `.github/workflows/release.yml` baut die Windows- und Linux-ZIPs auf sauberen Runnern und legt das Release mit den Notizen an (läuft der Workflow erneut, werden die ZIPs ersetzt). Manuell nachbauen: Actions → Release → „Run workflow" mit dem Tag.
+Der Workflow `.github/workflows/release.yml` baut die Windows- und Linux-ZIPs (`wotiti_<VERSION_US>-win-x64.zip`, `wotiti_<VERSION_US>-linux-x64.zip`, z. B. `wotiti_2_6_0-win-x64.zip`) mit `build_windows.ps1` bzw. `build.sh` auf sauberen Runnern (Python 3.12) und legt das Release mit den Notizen an. Fehlt `.github/release-notes/v<VERSION>.md`, bricht der Workflow ab. Manuell nachbauen: Actions → Release → „Run workflow" mit dem vorhandenen Tag.
+
+Läuft der Workflow für ein bestehendes Release erneut, werden nur die ZIPs ersetzt — die Release-Notizen bleiben unverändert. Geänderte Notizen nachziehen mit:
+
+```bash
+gh release edit v<VERSION> --notes-file .github/release-notes/v<VERSION>.md
+```
+
+Vorher sollte die CI (`.github/workflows/ci.yml`: ruff, pytest unter Python 3.10 und 3.13) auf `main` grün sein.
 
 Die folgenden Abschnitte beschreiben den manuellen Weg.
 
@@ -43,8 +51,8 @@ Damit bleibt das Repo klein, nachvollziehbar und CI-freundlich.
 
 - Git installiert
 - GitHub-Konto mit Schreibrechten auf das Repository
-- Für Linux-Build: Linux-System mit Python 3.10+ und uv
-- Für Windows-Build: Windows 10/11 mit Python 3.10+ und uv
+- Für Linux-Build: Linux-System mit Python 3.10–3.13 und uv
+- Für Windows-Build: Windows 10/11 mit Python 3.10–3.13 und uv
 - Optional: GitHub CLI (`gh`) installiert und eingeloggt (`gh auth login`)
 
 ## Schritt 1: Linux-Build erstellen
@@ -55,15 +63,16 @@ Auf einem Linux-System im Repository ausführen:
 ./build.sh
 ```
 
-Erwartetes Ergebnis: ein lauffähiger Ordner unter `dist/wotiti`.
+Erwartetes Ergebnis: ein lauffähiger Ordner unter `dist/wotiti` (inkl. `data/` mit leerer `app_database.db`, ohne `config.json`).
 
 Linux-Artefakt zippen (Version einmal setzen, an `version` in `pyproject.toml` angleichen):
 
 ```bash
-VERSION=2.3.0
-VERSION_US=${VERSION//./_}   # für Dateinamen: 2.3.0 → 2_3_0
+VERSION=2.6.0
+VERSION_US=${VERSION//./_}   # für Dateinamen: 2.6.0 → 2_6_0
 
-zip -r "dist/wotiti_${VERSION_US}-linux-x64.zip" dist/wotiti
+# Aus dist/ heraus zippen: das ZIP enthält dann (wie im Release-Workflow) den Ordner wotiti/
+(cd dist && zip -r "wotiti_${VERSION_US}-linux-x64.zip" wotiti)
 ```
 
 Optional prüfen:
@@ -87,8 +96,8 @@ Erwartetes Ergebnis: ein lauffähiger Ordner unter `dist\wotiti`.
 Version einmal setzen (an `version` in `pyproject.toml` angleichen):
 
 ```powershell
-$version = "2.3.0"
-$versionUs = $version -replace '\.', '_'   # für Dateinamen: 2.3.0 → 2_3_0
+$version = "2.6.0"
+$versionUs = $version -replace '\.', '_'   # für Dateinamen: 2.6.0 → 2_6_0
 
 Compress-Archive -Path dist\wotiti -DestinationPath "dist\wotiti_${versionUs}-win-x64.zip"
 ```
@@ -99,7 +108,7 @@ Optional prüfen:
 Get-Item "dist\wotiti_${versionUs}-win-x64.zip"
 ```
 
-Hinweis: Für ein gemeinsames Release werden zwei Dateien benötigt (`<VERSION>` steht für die Version mit Unterstrichen, z. B. `2_2_0`):
+Hinweis: Für ein gemeinsames Release werden zwei Dateien benötigt (`<VERSION>` steht für die Version mit Unterstrichen, z. B. `2_6_0`):
 
 - `dist/wotiti_<VERSION>-linux-x64.zip`
 - `dist/wotiti_<VERSION>-win-x64.zip`
@@ -111,7 +120,7 @@ Wenn beide Builds auf unterschiedlichen Rechnern erstellt werden, eine der ZIP-D
 Auf deinem Entwicklungsrechner:
 
 ```bash
-VERSION=2.3.0   # falls noch nicht gesetzt (siehe Schritt 1)
+VERSION=2.6.0   # falls noch nicht gesetzt (siehe Schritt 1)
 
 git status
 git add -A
@@ -131,14 +140,14 @@ Hinweis: Ersetze `main` und `VERSION` durch deinen tatsächlichen Branch/Version
 Wenn beide ZIP-Dateien lokal vorliegen:
 
 ```bash
-VERSION=2.3.0   # falls noch nicht gesetzt (siehe Schritt 1)
+VERSION=2.6.0   # falls noch nicht gesetzt (siehe Schritt 1)
 VERSION_US=${VERSION//./_}
 
 gh release create "v${VERSION}" \
 	"dist/wotiti_${VERSION_US}-win-x64.zip" \
 	"dist/wotiti_${VERSION_US}-linux-x64.zip" \
 	--title "WoTiTi v${VERSION}" \
-	--notes "Direktdownload: Windows- und Linux-Build (--onedir)"
+	--notes-file ".github/release-notes/v${VERSION}.md"
 ```
 
 Falls das Release bereits existiert, können Assets nachträglich ergänzt werden:
@@ -154,9 +163,9 @@ Wenn ZIP-Dateien noch nicht auf dem Rechner liegen, zuerst übertragen (SCP, Clo
 1. Repository auf GitHub öffnen.
 2. Rechts in der Seitenleiste auf „Releases" klicken.
 3. „Draft a new release" wählen.
-4. Tag auswählen oder neu anlegen (z. B. `v2.3.0` — aktuelle Version einsetzen).
-5. Release-Titel vergeben (z. B. `WoTiTi v2.3.0`).
-6. Changelog/Notizen eintragen.
+4. Tag auswählen oder neu anlegen (z. B. `v2.6.0` — aktuelle Version einsetzen).
+5. Release-Titel vergeben (z. B. `WoTiTi v2.6.0`).
+6. Notizen aus `.github/release-notes/v<VERSION>.md` eintragen.
 7. Unter „Attach binaries" beide Dateien hochladen:
 	- `wotiti_<VERSION>-win-x64.zip`
 	- `wotiti_<VERSION>-linux-x64.zip`
@@ -218,18 +227,18 @@ Nutze das für große Binärdateien (ZIP, EXE, Installer):
 	- Lösung: EXE immer auf Windows bauen (plattformabhängig).
 
 - Fehler: Linux-Artefakt fehlt im Release
-	- Lösung: Linux-Build mit `./build.sh` erstellen, `wotiti-linux-x64.zip` erzeugen und per `gh release upload` nachreichen.
+	- Lösung: Release-Workflow für den Tag erneut starten (Actions → Release → „Run workflow") oder Linux-Build mit `./build.sh` erstellen, `wotiti_<VERSION>-linux-x64.zip` erzeugen und per `gh release upload` nachreichen.
 
 - Fehler: Falscher Asset-Name im Release
-	- Lösung: Einheitliche Namen verwenden (`wotiti-win-x64.zip`, `wotiti-linux-x64.zip`) oder mit `--clobber` überschreiben.
+	- Lösung: Einheitliche Namen verwenden (`wotiti_<VERSION>-win-x64.zip`, `wotiti_<VERSION>-linux-x64.zip`, Version mit Unterstrichen) und falsche Assets mit `gh release delete-asset` entfernen.
 
 ## Empfohlene Release-Checkliste
 
-1. Tests/Lint laufen lokal sauber.
-2. Versionsänderungen und Changelog aktualisiert.
+1. Tests/Lint laufen sauber (lokal und CI).
+2. Version in `pyproject.toml`, `uv.lock`, `src/utils.py` gesetzt; Release-Notizen `.github/release-notes/v<VERSION>.md` angelegt.
 3. Linux-Build erstellt und `wotiti_<VERSION>-linux-x64.zip` erzeugt.
 4. Windows-Build erstellt und `wotiti_<VERSION>-win-x64.zip` erzeugt.
-5. Beide ZIPs getestet (Start, Datenpfade, Assets).
+5. Beide ZIPs getestet (Start, Datenpfade, Assets, Update mit kopiertem `data`-Ordner).
 6. Commit + Tag + Push ausgeführt.
 7. GitHub Release inkl. beider Assets veröffentlicht.
 8. Kurzer Smoke-Test beider Downloads aus dem Release-Tab.

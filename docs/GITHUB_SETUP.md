@@ -10,7 +10,7 @@ Die folgende Konfiguration sollte manuell in der GitHub Web-UI eingegeben werden
 
 **Kurze Beschreibung (ca. 125 Zeichen):**
 ```
-📊 Lokale Zeiterfassung mit Pomodoro & Analysen – kostenlos, Open-Source, datenschutzfreundlich
+Lokale Zeiterfassung mit Pomodoro & Analysen – kostenlos, Open-Source, datenschutzfreundlich
 ```
 
 **Website**: 
@@ -18,15 +18,13 @@ Die folgende Konfiguration sollte manuell in der GitHub Web-UI eingegeben werden
 https://grenzenloseSchublade.github.io/wotiti/
 ```
 
-**Haken setzen:**
-- ✅ "Include in the home page" (falls gewünscht)
-- ✅ "Discussions" aktivieren (Community-Support)
+(Alternativ Haken bei „Use your GitHub Pages website".)
 
 ### 2. Topics (Tags)
 
 **Ort**: GitHub Repo Seite → "About" (Zahnrad-Icon rechts oben) → "Topics"
 
-**Füge folgende Topics hinzu** (bis max 5):
+**Topics** (GitHub erlaubt bis zu 20; aktuell gesetzt sind diese fünf):
 ```
 1. time-tracking
 2. pomodoro
@@ -44,10 +42,10 @@ time-tracker (en)
 
 **Ort**: Settings → General
 
-- ✅ Public (für SEO & Auffindbarkeit)
-- ✅ "Issue templates" (für Bug-Reports)
-- ✅ "Discussions" Tab sichtbar
-- ✅ "Wiki" deaktivieren (nicht nötig, haben Docs)
+- ✅ Public (für SEO & Auffindbarkeit; Settings → General → Danger Zone)
+- ✅ Features: „Issues" und „Discussions" aktiv
+- ✅ „Wikis" deaktivieren (nicht nötig, haben Docs)
+- Optional: Issue-Vorlagen als Dateien unter `.github/ISSUE_TEMPLATE/` (noch nicht vorhanden)
 
 ### 4. Pages Deployment
 
@@ -75,7 +73,7 @@ Falls Du `gh` CLI nutzen möchtest:
 
 ```bash
 gh repo edit grenzenloseSchublade/wotiti \
-  --description "📊 Lokale Zeiterfassung mit Pomodoro & Analysen – kostenlos, Open-Source, datenschutzfreundlich" \
+  --description "Lokale Zeiterfassung mit Pomodoro & Analysen – kostenlos, Open-Source, datenschutzfreundlich" \
   --homepage "https://grenzenloseSchublade.github.io/wotiti/"
 ```
 
@@ -109,7 +107,7 @@ Nach der Konfiguration prüfe:
 - [ ] Discussions Tab aktiviert
 - [ ] GitHub Pages erfolgt (Settings → Pages)
 - [ ] Website erreichbar unter `https://grenzenloseSchublade.github.io/wotiti/`
-- [ ] Robots.txt vorhanden (`https://grenzenloseSchublade.github.io/wotiti/robots.txt`)
+- [ ] Robots.txt vorhanden (`https://grenzenloseSchublade.github.io/wotiti/robots.txt`; Crawler lesen nur die `robots.txt` im Domain-Root, die Datei im Unterpfad ist also nur informativ)
 - [ ] Sitemap vorhanden (`https://grenzenloseSchublade.github.io/wotiti/sitemap.xml`)
 
 ---

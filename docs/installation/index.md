@@ -1,14 +1,16 @@
 ---
-description: "WoTiTi Installationsanleitung – Download, Quellcode-Setup, und Build-Anleitung für Linux und Windows."
+description: "WoTiTi Installationsanleitung – Download, Update, Quellcode-Setup und Build-Anleitung für Linux und Windows."
 ---
 
 # Installation und Quickstart
 
 WoTiTi kann auf **3 verschiedene Wege** installiert werden:
 
-1. **[Vorgebaute Binaerdatei](#vorgebaute-binaerdatei)** – einfachste Methode, empfohlen
+1. **[Vorgebaute Binärdatei](#vorgebaute-binaerdatei)** – einfachste Methode, empfohlen
 2. **[Aus Quellcode](#aus-quellcode)** – für Entwickler & Contributor
-3. **[Selbst bauen](#selbst-bauen)** – für Anpassungen und Windows-Build
+3. **[Selbst bauen](#selbst-bauen)** – für Anpassungen
+
+Bereits installiert? → **[Update auf eine neue Version](#update)**
 
 ---
 
@@ -16,10 +18,10 @@ WoTiTi kann auf **3 verschiedene Wege** installiert werden:
 
 | Anforderung | Minimum |
 |-------------|---------|
-| **OS** | Linux (x64) oder Windows (x64) |
+| **OS** | Windows 10/11 (x64) oder Linux (x64) |
 | **RAM** | 512 MB (empfohlen: 2 GB) |
-| **Speicher** | ~50 MB für Standalone-Build |
-| **Python** | 3.10+ (nur für Quellcode-Variante) |
+| **Speicher** | ca. 400–500 MB entpackt (Download ca. 160–190 MB) |
+| **Python** | 3.10–3.13 (nur für Quellcode-Variante) |
 
 ---
 
@@ -27,31 +29,67 @@ WoTiTi kann auf **3 verschiedene Wege** installiert werden:
 
 Die **einfachste und schnellste** Variante – keine Installation nötig.
 
+Alle Pakete liegen unter **[GitHub Releases → neueste Version](https://github.com/grenzenloseSchublade/wotiti/releases/latest)**. Die Dateinamen enthalten die Versionsnummer:
+
+- Windows: `wotiti_<version>-win-x64.zip` (z. B. `wotiti_2_6_0-win-x64.zip`)
+- Linux: `wotiti_<version>-linux-x64.zip`
+
+Jedes ZIP enthält einen Ordner `wotiti` mit dem Programm, dem Datenordner `data` (leere Datenbank, Beispieldaten, Sounds) und Hilfsskripten unter `tools`.
+
+### Windows (x64)
+
+1. `wotiti_<version>-win-x64.zip` von der [Release-Seite](https://github.com/grenzenloseSchublade/wotiti/releases/latest) herunterladen
+2. In einen eigenen Ordner entpacken (Explorer: Rechtsklick → „Alle extrahieren...“), z. B. nach `C:\Users\<Name>\wotiti_2_6_0`
+3. Im Ordner `wotiti` auf `wotiti.exe` doppelklicken
+4. Windows-SmartScreen-Warnung? → „Weitere Informationen“ → „Trotzdem ausführen“
+
+!!! info "Hinweis"
+    Der erste Start kann etwas länger dauern. Autostart lässt sich in WoTiTi unter **Extras → Einstellungen... → Erfassung → „Mit Windows starten“** einschalten.
+
 ### Linux (x64)
 
-1. Lade herunter: [**wotiti_1_1-linux-x64.zip**](https://github.com/grenzenloseSchublade/wotiti/releases/download/v1.1.0/wotiti_1_1-linux-x64.zip)
-2. Entpacke die ZIP-Datei:
+1. `wotiti_<version>-linux-x64.zip` von der [Release-Seite](https://github.com/grenzenloseSchublade/wotiti/releases/latest) herunterladen
+2. Entpacken und starten:
    ```bash
-   unzip wotiti_1_1-linux-x64.zip
-   cd wotiti_1_1-linux-x64/
-   ```
-3. Führe die Anwendung aus:
-   ```bash
+   unzip wotiti_2_6_0-linux-x64.zip -d wotiti_2_6_0
+   cd wotiti_2_6_0/wotiti
    ./wotiti
    ```
 
 !!! tip "Tipp"
-    Falls die Anwendung nicht startet, stelle sicher, dass die Datei ausführbar ist: `chmod +x wotiti`
+    Falls die Anwendung nicht startet, die Datei ausführbar machen: `chmod +x wotiti`. Autostart im Desktop: `tools/enable_autostart.sh` (rückgängig mit `tools/disable_autostart.sh`).
 
-### Windows (x64)
+---
 
-1. Lade herunter: [**wotiti_1_1-win-x64.zip**](https://github.com/grenzenloseSchublade/wotiti/releases/download/v1.1.0/wotiti_1_1-win-x64.zip)
-2. Entpacke die ZIP-Datei mit Windows Explorer oder 7-Zip
-3. Navigiere in den Ordner und doppelklicke auf `wotiti.exe`
-4. Windows Smartscreen Warnung? → Klick auf "Weitere Informationen" → "Trotzdem ausführen"
+## Wo liegen meine Daten? { #daten }
 
-!!! info "Hinweis"
-    Auf manchen Windows-Systemen kann die erste Ausführung länger dauern (Caching).
+Alle Daten liegen im Ordner `data`:
+
+| Start | Ordner `data` |
+|-------|---------------|
+| EXE / Binärdatei | neben `wotiti.exe` bzw. `wotiti` |
+| Aus Quellcode | in der Repository-Wurzel (`wotiti/data`) |
+
+Darin: `app_database.db` (Datenbank), `config.json` (Einstellungen), `backups/` (tägliche Sicherungen der Datenbank, Ordner in den Einstellungen änderbar) und `wotiti.log` (Logdatei). Eine Datenbank an anderem Ort (z. B. Netzlaufwerk) lässt sich unter **Datei → Datenbank laden...** oder **Extras → Einstellungen... → Daten** wählen; der Pfad steht dann in `config.json`.
+
+---
+
+## Update auf eine neue Version { #update }
+
+Das Release-ZIP enthält eine **leere** Datenbank. Deshalb nie über die alte Installation entpacken, sondern so vorgehen:
+
+1. **WoTiTi beenden** (laufende Sitzung vorher stoppen).
+2. Den alten Ordner `data` **sichern** (z. B. als ZIP kopieren).
+3. Die neue Version in einen **neuen Ordner** entpacken (siehe [Option 1](#vorgebaute-binaerdatei)).
+4. Den alten Ordner `data` in den neuen Ordner `wotiti` kopieren und die vorhandenen Dateien ersetzen.
+5. Die neue Version starten und prüfen: **Extras → Einstellungen... → Daten → „Aktive Datenbank“** muss im **neuen** Ordner liegen. Zeigt sie noch auf den alten Ordner (der Pfad wird absolut in `config.json` gespeichert), über **Datei → Datenbank laden...** die Datei `data\app_database.db` im neuen Ordner wählen.
+6. Nur falls genutzt: „Mit Windows starten“ einmal aus- und wieder einschalten (Speichern dazwischen), damit der Autostart auf die neue `wotiti.exe` zeigt.
+7. Läuft alles, kann der alte Ordner gelöscht werden.
+
+!!! tip "Datenbank außerhalb des Programmordners"
+    Liegt die Datenbank an einem eigenen Ort (z. B. Netzlaufwerk), reicht es, `data/config.json` in die neue Installation zu kopieren.
+
+Beim ersten Start ergänzt WoTiTi die Datenbank bei Bedarf automatisch um neue Tabellen; bestehende Daten bleiben erhalten. Einstellungen älterer Versionen werden übernommen.
 
 ---
 
@@ -62,7 +100,7 @@ Ideal für **Entwickler** und wenn Du die neueste **Development-Version** testen
 ### Voraussetzungen
 
 - **Git** installiert: [git-scm.com](https://git-scm.com)
-- **Python 3.10+** installiert: [python.org](https://www.python.org/downloads)
+- **Python 3.10–3.13** installiert: [python.org](https://www.python.org/downloads) (unter Linux mit Tk, z. B. Paket `python3-tk`)
 - Terminal bereits geöffnet
 
 ### Installation
@@ -72,9 +110,9 @@ Ideal für **Entwickler** und wenn Du die neueste **Development-Version** testen
 git clone https://github.com/grenzenloseSchublade/wotiti.git
 cd wotiti
 
-# 2. Umgebung Setup (einmalig)
+# 2. Umgebung einrichten (einmalig)
 pip install uv
-uv sync
+uv sync --extra stats
 
 # 3. Anwendung starten
 uv run python src/main.py
@@ -98,10 +136,17 @@ WoTiTi nutzt **uv** – einen schnellen Python-Package-Manager:
 pip install uv
 
 # Projekt-Abhängigkeiten installieren
-uv sync
+uv sync --extra stats
 ```
 
-Dies erstellt eine isolierte Python-Umgebung im `.venv` Ordner.
+Dies erstellt eine isolierte Python-Umgebung im Ordner `.venv`. Die Extras:
+
+| Extra | Inhalt | Nötig für |
+|-------|--------|-----------|
+| `stats` | Dash, Plotly, SciPy, statsmodels u. a. | Auswertungs-Dashboard |
+| `dev` | pytest, ruff, pre-commit, PyInstaller | Tests, Lint, Build |
+
+Alles auf einmal: `uv sync --all-extras`. Ohne `stats` läuft die Zeiterfassung, nur das Dashboard startet nicht.
 
 **Schritt 3: WoTiTi starten**
 
@@ -109,52 +154,44 @@ Dies erstellt eine isolierte Python-Umgebung im `.venv` Ordner.
 uv run python src/main.py
 ```
 
-Die **Erfassungs­komponente (Timer)** startet sofort.
+Die **Erfassungskomponente (Timer)** startet sofort.
 
 !!! info "Dashboard öffnen"
-    Das **Analytics-Dashboard** ist separat erreichbar unter `http://localhost:8050` (Browser).
-    Port kann in den Einstellungen der Timer-App geändert werden.
+    Das **Auswertungs-Dashboard** startet erst bei Bedarf: **Extras → Auswertung (Dashboard)** öffnet es im Browser unter `http://127.0.0.1:8052` (ist der Port belegt, wird der nächste freie genommen). Der Port lässt sich unter **Extras → Einstellungen... → Anzeige** ändern (wirksam nach Neustart).
 
 ---
 
 ## Option 3: Selbst bauen (Build) { #selbst-bauen }
 
-Falls Du eine **custom-angepasste Version** bauen oder für ein anderes OS kompilieren möchtest.
+Falls Du eine **angepasste Version** bauen möchtest. Gebaut wird immer auf dem Zielsystem (Windows-EXE unter Windows, Linux-Binärdatei unter Linux).
+
+!!! note "Offizielle Releases"
+    Die Pakete auf der Release-Seite baut GitHub Actions automatisch, sobald ein Versions-Tag (`v*`) gepusht wird (`.github/workflows/release.yml`). Selbst bauen ist nur für eigene Anpassungen nötig.
 
 ### Voraussetzungen
 
-Zusätzlich zu Option 2:
-- **PyInstaller** (wird automatisch installed): `pip install pyinstaller>=6.12.0`
+Wie bei Option 2 (Git, Python 3.10–3.13, uv). Die Build-Skripte installieren die nötigen Extras (`stats`, `dev` inkl. PyInstaller) selbst per `uv sync --extra stats --extra dev`.
 
 ### Linux Build
 
 ```bash
 cd wotiti
-pip install uv
-uv sync --group dev
-
-# Build durchführen
 ./build.sh
 ```
 
-Ausgabe: `build/wotiti/wotiti` (ausführbare Binärdatei)
+Ausgabe: Ordner `dist/wotiti/` mit der Binärdatei `dist/wotiti/wotiti`, dem Datenordner `data` (leere Datenbank) und `tools/`.
 
 ### Windows Build
 
 ```powershell
-# PowerShell als Administrator öffnen!
 cd wotiti
-pip install uv
-uv sync --group dev
-
-# Build durchführen
 .\build_windows.ps1
 ```
 
-Ausgabe: `build\wotiti\wotiti.exe`
+Ausgabe: Ordner `dist\wotiti\` mit `dist\wotiti\wotiti.exe`, `data` und `tools`.
 
 !!! tip "Tipp"
-    Der Build-Prozess dauert 2-5 Minuten, je nach System.
+    Blockiert PowerShell das Skript, für die aktuelle Sitzung erlauben: `Set-ExecutionPolicy -Scope Process Bypass`. Administratorrechte sind nicht nötig. Der Build dauert einige Minuten.
 
 ---
 
@@ -164,11 +201,11 @@ Nach der Installation solltest Du folgende Punkte prüfen:
 
 - [ ] **Timer-Fenster** öffnet sich beim Start
 - [ ] **Buttons** (Start, Pause, Stop) sind klickbar
-- [ ] **Tastenkürzel** funktionieren (z.B. `Ctrl+S` für Start)
-- [ ] **Benutzer hinzufügbar** über "Benutzer verwalten"
-- [ ] **Projekt hinzufügbar** über Dropdown-Combobox
-- [ ] **Mini-Modus** schaltbar (`Ctrl+M`)
-- [ ] **Dashboard** erreichbar unter `http://localhost:8050` (falls aktiviert)
+- [ ] **Tastenkürzel** funktionieren (z. B. `Strg+S` für Start)
+- [ ] **Benutzer** ist vorausgewählt (Windows-Anmeldename); weitere über **Datei → Neuer Benutzer...**
+- [ ] **Projekt anlegen** über den Knopf **Neu...** neben der Projektauswahl
+- [ ] **Mini-Modus** schaltbar (`Strg+M`)
+- [ ] **Dashboard** öffnet sich über **Extras → Auswertung (Dashboard)** im Browser
 
 !!! success "Alles funktioniert?"
     Die Installation ist abgeschlossen. Siehe [Dokumentation](../guide/dokumentation.md) für nächste Schritte.
@@ -190,28 +227,23 @@ chmod +x wotiti
 ./wotiti
 ```
 
-### Problem: "Windows Defender warnt vor Malware"
+### Problem: "Windows Defender / SmartScreen warnt"
 
-Das ist ein **falsches Positiv** bei selbstgebauten .exe-Dateien. Windows erkennt PyInstaller-Binaries manchmal als verdächtig.
+Die EXE ist nicht signiert; PyInstaller-Programme werden deshalb manchmal als verdächtig eingestuft (falsch positiv).
 
 **Lösung:**
-1. Klick auf "Weitere Informationen"
-2. Klick auf "Trotzdem ausführen"
+1. Klick auf „Weitere Informationen“
+2. Klick auf „Trotzdem ausführen“
 3. Die Warnung kommt nur beim ersten Start
 
-Oder: Lade direkt von [GitHub Releases](https://github.com/grenzenloseSchublade/wotiti/releases) herunter (dort ist das Signaturebuilding stabiler).
+Nur Pakete von der offiziellen [Release-Seite](https://github.com/grenzenloseSchublade/wotiti/releases/latest) verwenden.
 
-### Problem: "Dashboard lädt nicht / Port 8050 nicht erreichbar"
-
-**Fehler:**
-```
-http://localhost:8050 antwortet nicht
-```
+### Problem: "Dashboard öffnet sich nicht"
 
 **Lösungen:**
-1. Port in Timer-App Einstellungen ändern (z.B. zu 8051)
-2. Prüfen, ob Port bereits von anderer Anwendung benutzt wird: `lsof -i :8050` (Linux/Mac)
-3. Firewall ggf. konfigurieren
+1. In der Konsole von WoTiTi bzw. in `data/wotiti.log` nach der Fehlermeldung schauen.
+2. Aus dem Quellcode: ist das Extra `stats` installiert? → `uv sync --extra stats`
+3. Port in **Extras → Einstellungen... → Anzeige** ändern (z. B. 8060) und WoTiTi neu starten; prüfen, ob der Port von einer anderen Anwendung belegt ist (`lsof -i :8052` unter Linux).
 
 ### Problem: "Python not found" (beim Quellcode-Start)
 
@@ -221,10 +253,13 @@ python: command not found
 ```
 
 **Lösung:**
-1. Python 3.10+ von [python.org](https://www.python.org/downloads) installieren
-2. Nach Installation Windows-Neustart machen
-3. Terminal neu öffnen
-4. Erneut `uv sync` und `uv run python src/main.py` versuchen
+1. Python 3.10–3.13 von [python.org](https://www.python.org/downloads) installieren
+2. Terminal neu öffnen (unter Windows ggf. neu anmelden)
+3. Erneut `uv sync --extra stats` und `uv run python src/main.py` versuchen
+
+### Problem: Leere Liste nach einem Update
+
+Die neue Version wurde über die alte entpackt oder nutzt die leere Datenbank aus dem ZIP. → Datenbank aus der Sicherung bzw. dem alten Ordner zurückholen und wie unter **[Update](#update)** beschrieben vorgehen. Tägliche Sicherungen liegen in `data/backups/`.
 
 ### Problem: Datenbank-Fehler beim Start
 
@@ -234,9 +269,9 @@ sqlite3.OperationalError: database is locked
 ```
 
 **Lösung:**
-1. Stelle sicher, dass **nicht mehrere WoTiTi-Instanzen** gleichzeitig laufen
-2. Delete `data/wotiti.db` (Backup erstellen!) und App neustarten → neue Datenbank wird erstellt
-3. Prüf die Dateirechte: `ls -l data/` (Linux)
+1. Sicherstellen, dass nicht **mehrere WoTiTi-Installationen** (oder zwei Rechner über ein Netzlaufwerk) gleichzeitig dieselbe Datenbank nutzen
+2. Dateirechte prüfen: `ls -l data/` (Linux)
+3. Datenbank **nicht löschen** – bei einer beschädigten Datei die jüngste Sicherung aus `data/backups/` zurückkopieren
 
 ---
 

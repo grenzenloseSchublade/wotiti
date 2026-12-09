@@ -16,11 +16,11 @@ WoTiTi besteht aus zwei Komponenten: der **Erfassungs-App** (Timer) und dem **An
 
 Die drei operativen Zustände:
 
-- **[🟢 START]** – Arbeitssitzung beginnt, Timer läuft
-- **[🟡 PAUSE]** – Unterbrechung, Timer pausiert, Session bleibt offen
-- **[🔴 STOP]** – Sitzung wird beendet und in der Datenbank gespeichert
+- **▶ Start** – Arbeitssitzung beginnt, Timer läuft
+- **▮▮ Pause** – Unterbrechung: die Sitzung wird beendet, die Pause separat erfasst (zählt nicht als Arbeitszeit). **▶ Weiter** (bzw. `Strg+S`) startet eine neue Sitzung auf demselben Projekt.
+- **■ Stop** – Sitzung wird beendet und in der Datenbank gespeichert
 
-Jede Session wird mit Benutzer, Projekt, Startzeit, Dauer und Pausen-Intervallen persistiert.
+Gespeichert werden Start- und Stop-Ereignisse je Benutzer und Projekt; Sitzungen und Dauern ergeben sich daraus, Pausen stehen in einer eigenen Tabelle.
 
 ### Benutzer und Projekte
 
@@ -50,15 +50,15 @@ Konfigurierbare Fokus-Intervalle:
 | Sessions bis lange Pause | 4 |
 | Lange Pause | 15 min |
 
-Pausen werden automatisch vorgeschlagen und separat erfasst (`break_events`-Tabelle). Alle Pomodoro-Parameter sind in den Einstellungen änderbar.
+Standardmäßig aus; einschalten und anpassen unter Einstellungen › Pomodoro. Nach jedem Arbeitsblock startet die Pause automatisch (optional mit Ton) und wird separat erfasst (`break_events`). Anders als die manuelle Pause zählt eine Pomodoro-Pause als Arbeitszeit. Mit „Nach Pause automatisch fortsetzen" läuft danach der nächste Block, sonst geht es mit **Start** weiter.
 
 ### Mini-Modus
 
-Kompakte Always-on-Top-Ansicht (`Ctrl+M`):
+Kompakte Always-on-Top-Ansicht (`Strg+M`, Knopf **▽ Mini**):
 
 - Schwebt über anderen Fenstern, frei verschiebbar
-- Zeigt nur Timer und Start/Stop/Pause
-- Fensterposition wird persistent gespeichert
+- Zeigt Timer, Projektauswahl und Start/Pause/Stop; **△** führt zurück zum Hauptfenster
+- Fensterposition wird gespeichert und beim Öffnen in den sichtbaren Bildschirmbereich eingepasst
 
 ### Timer-Kachel
 
@@ -118,7 +118,7 @@ Aus Stichpunkten („Login-Bug; Review PR 42") wird ein knapper, sachlicher Buch
   - **Lokal (Ollama / LM Studio)** — `http://localhost:11434/v1` bzw. `http://localhost:1234/v1`, ohne Schlüssel, Daten bleiben auf dem Rechner
 - **Was gesendet wird**: nur Stichpunkte und Projektname (Dauer optional). Keine Namen, keine Uhrzeiten. Der Dialog zeigt den exakten Text **vor** dem Senden; nichts geht ohne Klick auf „Senden" raus.
 - **Ergebnis**: bearbeitbar, dann „Als Notiz übernehmen" (Strg+Z stellt die Stichpunkte wieder her) oder „Kopieren".
-- **API-Schlüssel**: wird nie im Klartext gespeichert. Unter Windows verschlüsselt WoTITI ihn mit DPAPI, gebunden an das Windows-Benutzerkonto — eine kopierte `config.json` ist auf einem anderen Konto/Rechner wertlos. Alternativ Umgebungsvariable `WOTITI_AI_KEY` (immer) bzw. `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` für den jeweiligen Anbieter (hat Vorrang). Der Schlüssel steht nie im Programm/der EXE.
+- **API-Schlüssel**: Unter Windows verschlüsselt WoTITI ihn mit DPAPI, gebunden an das Windows-Benutzerkonto — eine kopierte `config.json` ist auf einem anderen Konto/Rechner wertlos (auf anderen Systemen wird er nur kodiert, dort besser die Umgebungsvariable nutzen). Alternativ Umgebungsvariable `WOTITI_AI_KEY` (immer) bzw. `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` für den jeweiligen Anbieter (hat Vorrang). Der Schlüssel steht nie im Programm/der EXE.
 - Erreichbar auch über Extras › „Buchungstext formulieren (KI)..." und den Rechtsklick in der Tagesliste.
 
 ### Wochenprognose
@@ -147,7 +147,7 @@ Pro Benutzer, Projekt und Tag kann eine **Notiz** (max. 44 Wörter) erfasst werd
 |-------------|----------|
 | `Strg+S` | Start |
 | `Strg+E` | Stop |
-| `Strg+P` | Pause / Resume |
+| `Strg+P` | Pause (weiter mit `Strg+S`) |
 | `Strg+M` | Mini-Modus an/aus |
 | `Strg+←` / `Strg+→` | Tag zurück / vor |
 | `Strg+T` | Heute |
@@ -159,21 +159,20 @@ Pro Benutzer, Projekt und Tag kann eine **Notiz** (max. 44 Wörter) erfasst werd
 | `Strg+1` … `Strg+9` | Projekt Nr. 1–9 der Liste wählen (bei laufendem Timer: Projektwechsel) |
 | `F5` | Anzeige neu laden |
 
-Die Shortcuts funktionieren auch wenn das Timer-Fenster im Hintergrund ist.
+Die Kürzel wirken, solange ein WoTITI-Fenster den Fokus hat (auch im Mini-Modus) — es sind keine systemweiten Hotkeys. Steht der Cursor in einem Textfeld (z. B. Notiz), gehören die Tasten dem Feld; nur `F5` wirkt immer. Die meisten Kürzel stehen auch in den Menüs **Sitzung** und **Ansicht**.
 
-### Themes
+### Farbschema des Dashboards
 
-Zwei integrierte Themes, umschaltbar in Einstellungen → Appearance:
+Die Erfassungs-App hat bewusst den klassischen Windows-95-Look. Für das Dashboard gibt es zwei dunkle Farbschemata, wählbar unter Einstellungen › Anzeige › „Farbschema (nach Neustart)":
 
-- **Modern** (Standard) – helles Interface, Cyan/Pink-Farbschema
-- **Synthwave** – dunkler Retro-Look, augenfreundlich für lange Sessions
+- **Modern** (Standard) – Cyan/Pink-Akzente
+- **Synthwave** – Neon-Retro-Farben
 
+### Menüleiste und Verwaltung
 
-### Menüleiste und Verwaltung (v2.2.0)
+Selten genutzte Aktionen liegen in der Menüleiste: **Datei** (Neues Projekt, Neuer Benutzer, Datenbank laden, Beenden), **Sitzung** (Start, Pause, Stop, Zeit nachtragen, Laufende Sitzung korrigieren, Übertragen, Abwesenheit eintragen, Rückgängig), **Ansicht** (Wochenansicht, Monatsübersicht, Tagesliste, Tag zurück/vor, Heute, Mini-Modus, Neu laden), **Extras** (Auswertung (Dashboard), Projekt umbenennen, Buchungstext (KI), Wochenprognose, Einstellungen), **Hilfe** (Über). Die großen Knöpfe sind nur Start/Pause/Stop/Mini.
 
-Selten genutzte Aktionen liegen in der Menüleiste: **Datei** (Neues Projekt, Neuer Benutzer, Datenbank laden, Beenden), **Ansicht** (Wochenansicht, Monatsübersicht, Tagesliste, Mini-Modus, Neu laden F5), **Extras** (Auswertung, Buchungstext (KI), Wochenprognose, Einstellungen), **Hilfe** (Über). Sichtbare Buttons sind nur Start/Pause/Stop/Mini.
-
-In **Einstellungen → Verwaltung** lassen sich Benutzer und Projekte **ausblenden (archivieren)** und wieder einblenden: Archivierte Einträge verschwinden aus den Auswahl-Listen, ihre Daten (Zeiten, Notizen, Statistik) bleiben vollständig erhalten. Neue Benutzer/Projekte entstehen über **Neu...**, den Rechtsklick auf die Felder oder das Datei-Menü.
+In **Einstellungen › Daten › Verwaltung** lassen sich Benutzer und Projekte **ausblenden (archivieren)** und wieder einblenden: Archivierte Einträge verschwinden aus den Auswahl-Listen, ihre Daten (Zeiten, Notizen, Statistik) bleiben vollständig erhalten. Neue Benutzer/Projekte entstehen über **Neu...**, den Rechtsklick auf die Felder oder das Datei-Menü.
 
 Bei **Rechner-Standby** (z. B. übers Wochenende) wird eine laufende Session automatisch beendet — der Stop wird auf den Zeitpunkt vor dem Standby **rückdatiert**, ebenso beim Inaktivitäts-Auto-Stop (konfigurierbare Schwelle, Standard 60 min; kurze Pausen zählen weiter als Arbeitszeit).
 
@@ -183,17 +182,17 @@ Erreichbar über Extras › Einstellungen. Fünf Reiter:
 
 | Reiter | Inhalt | Standard |
 |--------|--------|----------|
-| **Erfassung** | Standard-Benutzer, Standard-Projekt, Auto-Stop nach Inaktivität, Sollzeit Mo–So, Gleitzeit ab + Anfangssaldo, Erinnerungen (kein Timer, offene Übertragungen, Tage ohne Eintrag), ArbZG-Hinweise, „Mit Windows starten" | Windows-Anmeldename · zuletzt genutztes Projekt · 60 min · 8 h Mo–Fr · an |
+| **Erfassung** | Standard-Benutzer, Standard-Projekt, Auto-Stop nach Inaktivität, Sollzeit Mo–So, Gleitzeit ab + Anfangssaldo, Erinnerungen (kein Timer, offene Übertragungen, Tage ohne Eintrag), ArbZG-Hinweise, „Mit Windows starten" | Windows-Anmeldename · zuletzt genutztes Projekt · 60 min · 8 h Mo–Fr · Erinnerungen und Hinweise an |
 | **Anzeige** | Einträge chronologisch, Notizfeld max. Zeilen, Feiertags-Land/Bundesland, „Durchschnitte nur über Arbeitstage" (+ „Feiertage ebenfalls ausnehmen"), Dashboard-Port und -Farbschema | gruppiert · 4 · DE/NW · an · 8052 · Modern |
 | **Pomodoro** | Aktiv, Längen, „Lange Pause alle N Pomodoros", Auto-Fortsetzen, Sound (ausgegraut, solange Pomodoro aus ist) | aus |
 | **Übertragen & KI** | Rundung + Modus, Zeitformat, KI-Assistent (Anbieter, Modell, Adresse, Schlüssel, „Verbindung testen") | keine Rundung · 1:30 · KI aus |
-| **Daten** | Datenbank laden/neu/löschen, Backup-Ordner + Aufbewahrung + „Öffnen", Benutzer/Projekte ausblenden, Logdatei | `<DB-Ordner>/backups` · 7 Tage |
+| **Daten** | Datenbank laden/neu/löschen, Backup-Ordner + Aufbewahrung + „Öffnen", Benutzer/Projekte ausblenden, Logdatei (`wotiti.log`) | `<DB-Ordner>/backups` · 7 Tage |
 
 ### Datenspeicherung
 
-- **Format**: SQLite (`data/wotiti.db`)
-- **Tabellen**: `users`, `projects`, `events` (Arbeitszeiten), `break_events` (Pausen), `daily_notes` (Notizen/übertragen), `absences` (Abwesenheiten)
-- **Backup**: automatisch einmal täglich beim Start (Ordner und Aufbewahrung unter Einstellungen › Daten; z. B. Netzlaufwerk/OneDrive); manuell: `.db`-Datei kopieren. In einem eigenen Backup-Ordner tragen die Dateien eine Kennung von Rechner und Datenbank — teilen sich mehrere Installationen einen Ordner, löscht keine die Backups der anderen. Die Datenbank ist nicht verschlüsselt; für sensible Daten wird Festplattenverschlüsselung empfohlen (BitLocker, LUKS).
+- **Ort**: Ordner `data\` neben `wotiti.exe` (bei Start aus dem Quellcode: `data/` im Projektordner) — darin `app_database.db` (SQLite), `config.json` und `wotiti.log`
+- **Tabellen**: `users`, `projects`, `events` (Start-/Stop-Ereignisse), `break_events` (Pausen), `daily_notes` (Notizen/übertragen), `absences` (Abwesenheiten), dazu interne Tabellen
+- **Backup**: automatisch einmal täglich beim Start (Ordner und Aufbewahrung unter Einstellungen › Daten; z. B. Netzlaufwerk/OneDrive); manuell: `.db`-Datei bei geschlossener App kopieren (die Datenbank läuft im WAL-Modus, offene Änderungen stehen sonst noch in der `-wal`-Datei). In einem eigenen Backup-Ordner tragen die Dateien eine Kennung von Rechner und Datenbank — teilen sich mehrere Installationen einen Ordner, löscht keine die Backups der anderen. Die Datenbank ist nicht verschlüsselt; für sensible Daten wird Festplattenverschlüsselung empfohlen (BitLocker, LUKS).
 
 ### Session-Schutz
 
@@ -205,16 +204,11 @@ Sitzungen über Mitternacht werden in der Tagesliste auf beide Tage aufgeteilt (
 
 ## Analysekomponente (Work Time Insights)
 
-### KW-Report (v2.3.0)
-
-Erster Tab des Dashboards: die **Kalenderwochen-Matrix** Projekt × Mo–So in **H:MM** — exakt die Werte für den manuellen Übertrag ins Firmensystem. Mit KW-Navigation (‹ ›), Zeilen-/Spaltensummen, ✓ an bereits übertragenen Tagen (Tooltip zeigt Übertragungsdatum), ° markiert Tagesnotizen (Volltext im Tooltip) und einem Hinweis-Badge für offene (nicht übertragene) Tage. Der frühere Tab „Erweitert" (Cluster/Regression/Benutzer-ANOVA) wurde entfernt; „Projekt-Unterschiede" lebt jetzt im Tab „Projekte & Muster".
-
-
-Interaktives Dashboard, erreichbar unter `http://localhost:8050` (Port konfigurierbar). Das Dashboard wird im Hintergrund gestartet, sobald der Timer aktiv ist.
+Interaktives Dashboard im Browser, geöffnet über **Extras → Auswertung (Dashboard)**. Es startet erst beim ersten Aufruf (das dauert einige Sekunden) und läuft dann bis zum Beenden von WoTITI unter `http://127.0.0.1:8052` (Port unter Einstellungen › Anzeige; ist er belegt, nimmt WoTITI den nächsten freien).
 
 ### Tab 1: KW-Report
 
-Kalenderwochen-Matrix Projekt × Mo–So in H:MM mit ✓ (übertragen), Notiz-Markern und Offen-Badge — siehe Abschnitt oben.
+Die **Kalenderwochen-Matrix** Projekt × Mo–So in **H:MM** — exakt die Werte für den manuellen Übertrag ins Firmensystem. Mit KW-Navigation (‹ ›), Zeilen-/Spaltensummen, ✓ an bereits übertragenen Tagen (Tooltip zeigt Übertragungsdatum), ° markiert Tagesnotizen (Volltext im Tooltip) und einem Hinweis-Badge für offene (nicht übertragene) Tage.
 
 ### Tab 2: Übersicht
 
@@ -232,7 +226,7 @@ Projektzeit-Statistiken, Tägliche Projektstunden (eine Linie je Projekt), Proje
 
 Wöchentliche Durchschnittsstunden (Schlüssel `JJJJ-KWnn`, jahresübergreifend eindeutig), Wochentags-Muster (Ø je gearbeitetem Tag, mit Stichproben-Anzahl im Hover), Aktivitäts-Heatmap, Arbeit vs. Pause.
 
-Alle Zeiten erscheinen in Tooltips/Beschriftungen als **H:MM** — identisch zur App. Globale Filter: Datumsbereich (mit Schnellwahl „Diese Woche / Letzte Woche / Alles"), Projekte, Wochenend-Schalter (Startzustand aus der Config, danach gewinnt der Schalter).
+Alle Zeiten erscheinen in Tooltips/Beschriftungen als **H:MM** — identisch zur App. Globale Filter: Datumsbereich (mit Schnellwahl „Diese Woche / Letzte Woche / Alles"), Projekte, Wochenend-Schalter (Startzustand aus der Config, danach gewinnt der Schalter). **Export CSV** lädt die gefilterten Arbeitszeiten als `wotiti_export.csv` herunter.
 
 ---
 
@@ -246,7 +240,7 @@ Alle Zeiten erscheinen in Tooltips/Beschriftungen als **H:MM** — identisch zur
            ↓
    ┌───────────────┐
    │  SQLite DB    │ ← Lokal gespeichert
-   │ (wotiti.db)   │
+   │(app_database) │
    └───────┬───────┘
            │
            ↓ liest
@@ -254,10 +248,10 @@ Alle Zeiten erscheinen in Tooltips/Beschriftungen als **H:MM** — identisch zur
    │ Work Time Insights  │ ← Dashboard
    │  (Dash/Plotly)      │
    └─────────────────────┘
-       (http://localhost:8050)
+     (http://127.0.0.1:8052)
 ```
 
-Das System ist vollständig offline: keine API-Aufrufe, keine Telemetrie, keine Cloud-Anbindung.
+WoTITI arbeitet lokal: keine Telemetrie, keine Cloud-Anbindung. Einzige Ausnahme ist der optionale [KI-Assistent](#ki-assistent-optional) — er sendet nur nach Klick auf „Senden" und nur den angezeigten Text.
 
 ---
 
@@ -265,19 +259,22 @@ Das System ist vollständig offline: keine API-Aufrufe, keine Telemetrie, keine 
 
 ### 1. Benutzer und Projekt anlegen
 
-1. „Benutzer verwalten" öffnen → Name eingeben → Hinzufügen
-2. Projekt-Dropdown → Projektname eingeben → Enter
+Beim ersten Start legt WoTITI einen Benutzer mit dem Windows-Anmeldenamen und ein Projekt „1" an.
+
+1. Eigenes Projekt: Knopf **Neu...** neben dem Projektfeld → Name eingeben → **Anlegen**
+2. Projekt „1" bei Bedarf per Rechtsklick aufs Projektfeld umbenennen oder ausblenden
+3. Weitere Benutzer: Rechtsklick aufs Benutzerfeld oder **Datei → Neuer Benutzer...**
 
 ### 2. Erste Zeiterfassung
 
-1. **START** (`Ctrl+S`) → Timer läuft
-2. Nach 25 min: **PAUSE** (`Ctrl+P`) → kurze Pause
-3. Weiterarbeiten: **START** erneut
-4. Fertig: **STOP** (`Ctrl+E`) → Session wird gespeichert
+1. **Start** (`Strg+S`) → Timer läuft
+2. Unterbrechung: **Pause** (`Strg+P`)
+3. Weiterarbeiten: **Weiter** (`Strg+S`)
+4. Fertig: **Stop** (`Strg+E`) → Session wird gespeichert
 
 ### 3. Dashboard nutzen
 
-Browser öffnen: `http://localhost:8050` → Tab wählen → Daten analysieren.
+**Extras → Auswertung (Dashboard)** öffnet das Dashboard im Browser → Tab wählen → Daten analysieren.
 
 ---
 
@@ -285,11 +282,13 @@ Browser öffnen: `http://localhost:8050` → Tab wählen → Daten analysieren.
 
 ### Pomodoro-Workflow
 
+Pomodoro zuerst unter Einstellungen › Pomodoro aktivieren.
+
 ```
-08:00 → Projekt wählen, START
-08:25 → PAUSE (Auto-Vorschlag)
-08:30 → START (neuer Block)
-08:55 → STOP
+08:00 → Projekt wählen, Start
+08:25 → Pause startet automatisch (5 min)
+08:30 → nächster Block (automatisch oder mit Start)
+08:55 → Stop
 ```
 
 ### Mehrere Projekte am Tag
@@ -300,7 +299,7 @@ Browser öffnen: `http://localhost:8050` → Tab wählen → Daten analysieren.
 13:30–15:00  "Bug-Fixes"        → 90 min
 ```
 
-Mittagspause wird nicht erfasst.
+Gewechselt wird per Projektauswahl oder `Strg+1` … `Strg+9`: die laufende Session endet, die nächste beginnt sofort. Die Mittagspause (Pause oder Stop) zählt nicht als Arbeitszeit.
 
 ---
 
@@ -312,12 +311,7 @@ Mittagspause wird nicht erfasst.
 - Pausen eintragen – ermöglicht Produktivitätsanalysen
 - Projektnamen konsistent halten – „Projekt A" ≠ „Project A"
 - Wöchentlich Dashboard reviewen
-- Regelmäßig Backup der `.db`-Datei erstellen
-
-**Zu vermeiden:**
-
-- Mehrere Timer gleichzeitig (DB-Konflikte)
-- Port-Konflikte mit anderen Anwendungen auf 8050
+- Backup-Ordner auf ein anderes Laufwerk legen (Einstellungen › Daten), z. B. Netzlaufwerk/OneDrive
 
 ---
 
@@ -325,38 +319,29 @@ Mittagspause wird nicht erfasst.
 
 ### Dashboard zeigt alte oder keine Daten
 
-1. Browser-Cache leeren (`Ctrl+Shift+R`)
-2. Prüfen ob Timer aktiv ist (Dashboard startet mit dem Timer)
-3. Port-Einstellungen prüfen
+1. Seite neu laden (`Strg+Umschalt+R`)
+2. Dashboard über **Extras → Auswertung (Dashboard)** öffnen — es startet erst beim ersten Aufruf; schlägt der Start fehl, steht der Grund in der Logdatei (Einstellungen › Daten › „Log öffnen"); beim Start aus dem Quellcode braucht das Dashboard `uv sync --extra stats`
+3. Den Datumsfilter prüfen („Alles")
 
-### Mini-Modus nicht sichtbar
+### Mini-Modus oder Fenster nicht sichtbar
 
-`Ctrl+M` drücken, um Fenstergröße zu wechseln, dann repositionieren. Bei Bedarf WoTiTi neu starten.
+**△** im Mini-Fenster oder `Strg+M` führt zurück zum Hauptfenster. WoTITI läuft nur einmal: ein erneuter Start holt das laufende Fenster nach vorn.
 
 ### Datenexport
 
-Direkter CSV-Export ist geplant. Workaround: SQLite-Datenbank mit [SQLiteBrowser](https://sqlitebrowser.org/) öffnen oder per Python-Script exportieren:
-
-```python
-import sqlite3, pandas as pd
-df = pd.read_sql("SELECT * FROM events", sqlite3.connect("data/wotiti.db"))
-df.to_csv("export.csv")
-```
+Im Dashboard: **Export CSV** (gefilterte Arbeitszeiten). Für den Übertrag ins Firmensystem: Übertragen-Ansicht → **Kopieren** / **Tag kopieren**. Für eigene Auswertungen lässt sich `app_database.db` (bei geschlossener App) auch mit [DB Browser for SQLite](https://sqlitebrowser.org/) öffnen.
 
 ---
 
 ## Erweiterte Nutzung
 
-### Datenbank-Speicherort ändern
+### Andere Datenbank verwenden
 
-Einstellungen → Datenbank-Pfad → neuen Pfad eingeben → Neustart.
+Einstellungen › Daten › Datenbank: **Durchsuchen...** + **Laden** wechselt zu einer anderen `.db`-Datei, **Neue DB** legt eine leere an (auch über **Datei → Datenbank laden...**). Der Wechsel wirkt sofort; laufende Sessions vorher stoppen.
 
 ### Mehrere Instanzen
 
-Separate Ordner mit separaten Konfigurationen verwenden. Beispiel:
-
-- Instanz 1: Port 8050, DB `data/wotiti.db`
-- Instanz 2: Port 8051, DB `data2/wotiti.db`
+WoTITI läuft pro Benutzerkonto nur einmal; ein zweiter Start holt das vorhandene Fenster nach vorn. Für getrennte Datenbestände genügt meist der Datenbank-Wechsel (siehe oben).
 
 ---
 
