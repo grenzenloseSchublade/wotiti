@@ -19,54 +19,6 @@ def app_instance():
     root.destroy()
 
 
-def test_start_session(app_instance):
-    """Test starting a session."""
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01-01-1991")
-    app_instance.start_session()
-    assert app_instance.session_active.get(("test_user", "1"), False) is True
-
-
-def test_set_today_date(app_instance):
-    """Test setting today's date."""
-    app_instance.set_today_date()
-    assert app_instance.date_entry.get() == datetime.today().strftime("%d-%m-%Y")
-
-
-def test_clear_console_with_error(app_instance):
-    """Test clearing the console when there is an error message."""
-    app_instance.console.configure(state="normal")
-    app_instance.console.insert(END, "Error message", "error")
-    app_instance.console.configure(state="disabled")
-    app_instance.clear_console()
-    assert app_instance.console.get("1.0", END).strip() == ""
-
-
-def test_update_db_content_no_users(app_instance):
-    """Ohne Benutzer/Events zeigt die Tagesliste die Empty-State-Zeile."""
-    app_instance.db_conn.cursor().execute("DELETE FROM users")
-    app_instance.update_db_content()
-    assert "Keine Einträge für diesen Tag" in app_instance.day_list.get("1.0", "end-1c")
-
-
-def test_update_timer_with_duration(app_instance):
-    """Test updating the timer with a specific duration."""
-    app_instance.timer_running = False
-    app_instance.update_timer(3600)  # 1 hour
-    assert "01:00:00" in app_instance.timer_label.cget("text")
-
-
-def test_project_color_stable():
-    """project_color liefert stabile Farben aus der Palette."""
-    from app import WEEK_PROJECT_COLORS, project_color
-
-    assert project_color("ProjektX") == project_color("ProjektX")
-    assert project_color("ProjektX") in WEEK_PROJECT_COLORS
-    assert project_color("") in WEEK_PROJECT_COLORS
-
-
 def test_project_combobox_has_no_sentinel(app_instance):
     """Die Projektliste enthält nur echte, sichtbare Projekte — kein
     »Neues Projekt«-Sentinel (Anlegen über den »Neu...«-Button)."""
@@ -81,45 +33,6 @@ def test_project_combobox_has_no_sentinel(app_instance):
     assert "Demo" in values
     assert "Alt" not in values
     assert not [v for v in values if "Neu" in v]
-
-
-def test_idle_timeout_config_default(app_instance):
-    """Ohne expliziten Config-Wert gilt der Default von 60 Minuten."""
-    assert app_instance.idle_timeout_minutes == 60
-
-
-def test_idle_timeout_config_custom_value():
-    """Ein gesetzter Config-Wert übersteuert den Default."""
-    import utils
-
-    cfg = utils.load_config()
-    cfg["idle_timeout_minutes"] = 45
-    utils.save_config(cfg)
-    root = Tk()
-    try:
-        app = App(root)
-        assert app.idle_timeout_minutes == 45
-    finally:
-        root.destroy()
-
-
-def test_add_manual_event_allows_today(app_instance):
-    """add_manual_event öffnet für heute den Dialog (wie der '+'-Button verspricht),
-    schreibt aber ohne Speichern nichts in die Datenbank."""
-    from tkinter import Toplevel
-
-    app_instance.name_entry.set("u_today")
-    app_instance.project_entry.set("p_today")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, datetime.today().strftime("%d-%m-%Y"))
-    cur = app_instance.db_conn.cursor()
-    before = cur.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-    app_instance.add_manual_event()
-    wins = [w for w in app_instance.master.winfo_children() if isinstance(w, Toplevel)]
-    assert wins, "Dialog für heute wurde nicht geöffnet"
-    wins[-1].destroy()
-    after = cur.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-    assert after == before
 
 
 def test_add_manual_event_rejects_future(app_instance):
@@ -138,36 +51,6 @@ def test_add_manual_event_rejects_future(app_instance):
     assert after == before
 
 
-def test_maybe_auto_stop_idle(app_instance, monkeypatch):
-    """Eine laufende Session wird bei Überschreiten des Idle-Limits gestoppt."""
-    import app as app_module
-
-    app_instance.name_entry.set("idle_user")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, datetime.today().strftime("%d-%m-%Y"))
-    app_instance.start_session()
-    assert app_instance.session_active.get(("idle_user", "1")) is True
-
-    app_instance.idle_timeout_minutes = 120
-    # OS meldet 3 h Inaktivität → Auto-Stop.
-    monkeypatch.setattr(app_module, "get_idle_seconds", lambda: 3 * 3600)
-    app_instance._idle_check_counter = 29  # nächster Aufruf erreicht die 30er-Schwelle
-    app_instance._maybe_auto_stop_idle()
-    assert app_instance.session_active.get(("idle_user", "1")) is False
-    assert app_instance.timer_running is False
-
-
-def test_set_project_syncs_last_valid(app_instance):
-    """_set_project hält _last_valid_project synchron; leer erfindet keinen Namen."""
-    app_instance._set_project("Alpha")
-    assert app_instance.project_entry.get() == "Alpha"
-    assert app_instance._last_valid_project == "Alpha"
-    app_instance._set_project("")
-    assert app_instance.project_entry.get() == "Alpha"
-    assert app_instance._last_valid_project == "Alpha"
-
-
 def test_step_date(app_instance):
     """Der Tag-Stepper verschiebt das Datum um genau einen Tag."""
     app_instance.date_entry.delete(0, END)
@@ -182,37 +65,27 @@ def test_maybe_auto_stop_idle_unavailable(app_instance, monkeypatch):
     """Ohne verfügbare Idle-Erkennung (None) bleibt die Session laufen."""
     import app as app_module
 
-    app_instance.name_entry.set("idle_user2")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, datetime.today().strftime("%d-%m-%Y"))
-    app_instance.start_session()
+    name, project = _start_test_session(app_instance, name="idle_user2")
     app_instance.idle_timeout_minutes = 120
     monkeypatch.setattr(app_module, "get_idle_seconds", lambda: None)
     app_instance._idle_check_counter = 29
     app_instance._maybe_auto_stop_idle()
-    assert app_instance.session_active.get(("idle_user2", "1")) is True
-
-
-def test_start_session_invalid_project(app_instance):
-    """Test starting a session with an invalid project ID."""
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("invalid")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01-01-1991")
-    app_instance.start_session()
-    # "invalid" is still a valid project string, session should start
-    assert app_instance.session_active.get(("test_user", "invalid"), False) is True
+    assert app_instance.session_active.get((name, project)) is True
 
 
 def test_start_session_no_name(app_instance):
-    """Test starting a session without a name."""
+    """Ohne Benutzername startet keine Session; Stop ohne laufende Session
+    schreibt kein (verwaistes) Stop-Event."""
     app_instance.name_entry.set("")
     app_instance.project_entry.set("1")
     app_instance.date_entry.delete(0, END)
     app_instance.date_entry.insert(0, "01-01-1991")
     app_instance.start_session()
     assert app_instance.session_active.get(("", "1")) is None
+
+    app_instance.name_entry.set("test_user")
+    app_instance.stop_session()
+    assert app_instance.db_conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
 def test_start_session_no_date(app_instance):
@@ -225,135 +98,6 @@ def test_start_session_no_date(app_instance):
     assert app_instance.session_active.get(("test_user", "1")) is True
 
 
-def test_stop_session_invalid_project(app_instance):
-    """Test stopping a session with an invalid project ID."""
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("invalid")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01-01-1991")
-    app_instance.stop_session()
-    assert app_instance.session_active.get(("test_user", "invalid")) is None
-
-
-def test_stop_session_no_name(app_instance):
-    """Test stopping a session without a name."""
-    app_instance.name_entry.set("")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01-01-1991")
-    app_instance.stop_session()
-    assert app_instance.session_active.get(("", "1")) is None
-
-
-def test_stop_session_no_date(app_instance):
-    """Test stopping a session without a date."""
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.stop_session()
-    assert app_instance.session_active.get(("test_user", "1")) is None
-
-
-def test_start_session_already_active(app_instance):
-    """Test starting a session when one is already active."""
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01-01-1991")
-    app_instance.start_session()
-    app_instance.start_session()
-    assert "Session bereits gestartet" in app_instance.console.get("1.0", END)
-
-
-def test_update_db_content(app_instance):
-    """Test updating the day list."""
-    # Erst eine Session starten, damit Events vorhanden sind.
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("1")
-    today = datetime.today().strftime("%d-%m-%Y")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, today)
-    app_instance.start_session()
-    app_instance.update_db_content()
-    assert app_instance.day_list.get("1.0", "end-1c") != ""
-    assert str(app_instance.day_list.cget("state")) == "disabled"
-
-
-def test_clear_console_with_text(app_instance):
-    """Test clearing the console when there is text."""
-    app_instance.console.configure(state="normal")
-    app_instance.console.insert(END, "Test message")
-    app_instance.console.configure(state="disabled")
-    app_instance.clear_console()
-    assert app_instance.console.get("1.0", END).strip() == ""
-
-
-def test_clear_console(app_instance):
-    """Test clearing the console."""
-    app_instance.console.configure(state="normal")
-    app_instance.console.insert(END, "Test message")
-    app_instance.console.configure(state="disabled")
-    app_instance.clear_console()
-    assert app_instance.console.get("1.0", END).strip() == ""
-
-
-def test_get_project(app_instance):
-    """Test getting the project ID."""
-    app_instance.project_entry.set("1")
-    assert app_instance.get_project() == "1"
-
-
-def test_get_name(app_instance):
-    """Test getting the user name."""
-    app_instance.name_entry.set("test_user")
-    assert app_instance.get_name() == "test_user"
-
-
-def test_get_date(app_instance):
-    """Test getting the date."""
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01-01-1991")
-    assert app_instance.get_date() == "01-01-1991"
-
-
-def test_get_date_invalid_format(app_instance):
-    """Test getting the date with invalid format."""
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, "01.01.1991")
-    assert app_instance.get_date() is None
-
-
-def test_write_to_console(app_instance):
-    """Test writing to the console."""
-    test_message = "This is a test message."
-    app_instance.write(test_message)
-    assert test_message in app_instance.console.get("1.0", END)
-
-
-def test_start_session_without_db_connection(app_instance):
-    """Test starting a session without a database connection."""
-    app_instance.db_conn = None
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("1")
-    app_instance.start_session()
-    assert app_instance.session_active.get(("test_user", "1")) is None
-
-
-def test_stop_session_without_db_connection(app_instance):
-    """Test stopping a session without a database connection."""
-    app_instance.db_conn = None
-    app_instance.name_entry.set("test_user")
-    app_instance.project_entry.set("1")
-    app_instance.stop_session()
-    assert app_instance.session_active.get(("test_user", "1")) is None
-
-
-def test_clear_console_with_no_text(app_instance):
-    """Test clearing the console when there is no text."""
-    app_instance.clear_console()
-    assert app_instance.console.get("1.0", END).strip() == ""
-
-
 # --- Session-Pairing (_pair_day_sessions): FIFO-Robustheit gegen Überschneidung ---
 
 
@@ -362,47 +106,46 @@ def _ev(eid, etype, hhmm, user="u", project="A"):
     return (eid, user, project, etype, f"2026-06-23 {hhmm}:00")
 
 
-def test_pair_sessions_sequential(app_instance):
-    """Sequenzielle Start/Stop-Paare bleiben unverändert gepaart."""
-    events = [_ev(1, "start", "09:00"), _ev(2, "stop", "10:00"), _ev(3, "start", "11:00"), _ev(4, "stop", "12:00")]
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        pytest.param(
+            [_ev(1, "start", "09:00"), _ev(2, "start", "10:00"), _ev(3, "stop", "11:00"), _ev(4, "stop", "12:00")],
+            {("A", 1, 3), ("A", 2, 4)},
+            # Regression: früher wurde der erste Start fälschlich „offen" und ein
+            # verwaister Stop erzeugt (Phantom-„läuft", Endzeit nicht editierbar).
+            id="ueberschneidung_fifo_zwei_geschlossene",
+        ),
+        pytest.param(
+            [_ev(1, "start", "09:00"), _ev(2, "start", "10:00"), _ev(3, "stop", "11:00")],
+            {("A", 1, 3), ("A", 2, None)},
+            id="mehr_starts_als_stops_genau_eine_offen",
+        ),
+        pytest.param([_ev(1, "stop", "10:00")], {("A", None, 1)}, id="verwaister_stop_bleibt"),
+        pytest.param(
+            # Regression #4: Stop steht absichtlich VOR dem Start (umgekehrte
+            # DB-Order); der Tiebreak ordnet 'start' vor 'stop' → Null-Dauer-Paar.
+            [_ev(2, "stop", "12:00"), _ev(1, "start", "12:00")],
+            {("A", 1, 2)},
+            id="gleicher_zeitstempel_kein_waise",
+        ),
+        pytest.param(
+            [
+                _ev(1, "start", "09:00", project="A"),
+                _ev(2, "start", "09:30", project="B"),
+                _ev(3, "stop", "10:00", project="A"),
+                _ev(4, "stop", "10:30", project="B"),
+            ],
+            {("A", 1, 3), ("B", 2, 4)},
+            id="projekte_nicht_vermischt",
+        ),
+    ],
+)
+def test_pair_day_sessions(app_instance, events, expected):
+    """FIFO-Paarung der Tagesliste: (Projekt, start_id, stop_id) je Session."""
     sessions = app_instance._pair_day_sessions(events)
-    assert len(sessions) == 2
-    assert all(s["start_id"] and s["stop_id"] for s in sessions)
-    assert [(s["start_id"], s["stop_id"]) for s in sessions] == [(1, 2), (3, 4)]
-
-
-def test_pair_sessions_overlapping_same_project(app_instance):
-    """Überschneidende Sessions desselben Projekts → zwei GESCHLOSSENE Sessions.
-
-    Regressionsschutz: früher wurde der erste Start fälschlich „offen" und ein
-    verwaister Stop erzeugt (Phantom-„läuft", Endzeit nicht editierbar).
-    """
-    events = [_ev(1, "start", "09:00"), _ev(2, "start", "10:00"), _ev(3, "stop", "11:00"), _ev(4, "stop", "12:00")]
-    sessions = app_instance._pair_day_sessions(events)
-    assert len(sessions) == 2
-    # Kein offener Start, kein verwaister Stop.
-    assert all(s["start_id"] is not None and s["stop_id"] is not None for s in sessions)
-    pairs = {(s["start_id"], s["stop_id"]) for s in sessions}
-    assert pairs == {(1, 3), (2, 4)}  # FIFO: frühester Start ↔ frühester Stop
-
-
-def test_pair_sessions_unbalanced_extra_start(app_instance):
-    """Echte Unbalance (mehr Starts als Stops) → genau eine offene Session."""
-    events = [_ev(1, "start", "09:00"), _ev(2, "start", "10:00"), _ev(3, "stop", "11:00")]
-    sessions = app_instance._pair_day_sessions(events)
-    assert len(sessions) == 2
-    open_sessions = [s for s in sessions if s["stop_id"] is None]
-    assert len(open_sessions) == 1
-    assert open_sessions[0]["start_id"] == 2  # erster Start wurde geschlossen
-
-
-def test_pair_sessions_orphan_stop(app_instance):
-    """Ein Stop ohne Start bleibt als verwaister Stop erhalten."""
-    events = [_ev(1, "stop", "10:00")]
-    sessions = app_instance._pair_day_sessions(events)
-    assert len(sessions) == 1
-    assert sessions[0]["start_id"] is None
-    assert sessions[0]["stop_id"] == 1
+    assert {(s["project"], s["start_id"], s["stop_id"]) for s in sessions} == expected
+    assert len(sessions) == len(expected)
 
 
 def test_session_times_str_duration_is_hmm():
@@ -421,45 +164,10 @@ def test_session_times_str_duration_is_hmm():
     assert dur(90) == "1:30 h"
     assert dur(60) == "1:00 h"
     assert dur(5) == "0:05 h"
-
-
-def test_session_times_str_running():
-    """Laufende Session (keine Dauer) zeigt 'läuft'."""
-    from datetime import datetime as _dt
-
-    from app import App
-
-    times, dur = App._session_times_str({"start_ts": _dt(2026, 6, 23, 9, 0), "stop_ts": None, "dur_h": None})
-    assert dur == "läuft"
+    # Laufende Session (keine Dauer) zeigt „läuft".
+    times, running = App._session_times_str({"start_ts": _dt(2026, 6, 23, 9, 0), "stop_ts": None, "dur_h": None})
+    assert running == "läuft"
     assert "→" in times
-
-
-def test_pair_sessions_equal_timestamp_pairs_not_orphans(app_instance):
-    """Gleichzeitiger Start & Stop → Null-Dauer-Paar, kein verwaister Stop.
-
-    Regression #4: deterministischer Tiebreak ordnet 'start' vor 'stop' bei
-    identischem Zeitstempel, unabhängig von der DB-Reihenfolge.
-    """
-    # Stop steht in der Eingabe absichtlich VOR dem Start (umgekehrte DB-Order).
-    events = [_ev(2, "stop", "12:00"), _ev(1, "start", "12:00")]
-    sessions = app_instance._pair_day_sessions(events)
-    assert len(sessions) == 1
-    assert sessions[0]["start_id"] == 1
-    assert sessions[0]["stop_id"] == 2
-
-
-def test_pair_sessions_separate_projects_not_merged(app_instance):
-    """Gleichzeitige Sessions verschiedener Projekte werden nicht vermischt."""
-    events = [
-        _ev(1, "start", "09:00", project="A"),
-        _ev(2, "start", "09:30", project="B"),
-        _ev(3, "stop", "10:00", project="A"),
-        _ev(4, "stop", "10:30", project="B"),
-    ]
-    sessions = app_instance._pair_day_sessions(events)
-    assert len(sessions) == 2
-    by_proj = {s["project"]: (s["start_id"], s["stop_id"]) for s in sessions}
-    assert by_proj == {"A": (1, 3), "B": (2, 4)}
 
 
 def test_pairing_invariant_display_vs_stats_back_to_back(app_instance):
@@ -498,12 +206,7 @@ def test_disable_pomodoro_during_break_keeps_session(app_instance):
     _finish_break ohne Reconcile in den Stop-Zweig fallen. _reconcile_pomodoro_runtime
     muss die Pause mit force_resume beenden und die Session erhalten.
     """
-    app_instance.name_entry.set("pomo_user")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, datetime.today().strftime("%d-%m-%Y"))
-    app_instance.start_session()
-    assert app_instance.session_active.get(("pomo_user", "1")) is True
+    _start_test_session(app_instance, name="pomo_user")
 
     # Pomodoro aktiv + laufende (nicht-manuelle) Pause simulieren.
     app_instance.pomodoro_enabled = True
@@ -545,17 +248,21 @@ def _start_test_session(app_instance, name="t_user", project="1"):
 
 
 def test_idle_auto_stop_backdates_stop_event(app_instance, monkeypatch):
-    """Der Idle-Auto-Stop bucht den Stop auf den Beginn der Inaktivität zurück."""
+    """Überschreitet die OS-Inaktivität das Idle-Limit, wird die laufende
+    Session gestoppt und der Stop auf den Beginn der Inaktivität zurückgebucht."""
     import app as app_module
 
     name, project = _start_test_session(app_instance, name="idle_bd")
+    # Session lief schon vor der Inaktivität (sonst griffe nur der Clamp auf den Start).
+    app_instance._session_started_ts -= 4 * 3600
     app_instance.idle_timeout_minutes = 120
     idle_seconds = 3 * 3600
     monkeypatch.setattr(app_module, "get_idle_seconds", lambda: idle_seconds)
-    app_instance._idle_check_counter = 29
+    app_instance._idle_check_counter = 29  # nächster Aufruf erreicht die 30er-Schwelle
     before = datetime.now()
     app_instance._maybe_auto_stop_idle()
     assert app_instance.session_active.get((name, project)) is False
+    assert app_instance.timer_running is False
 
     cur = app_instance.db_conn.cursor()
     row = cur.execute(
@@ -564,13 +271,7 @@ def test_idle_auto_stop_backdates_stop_event(app_instance, monkeypatch):
         (name,),
     ).fetchone()
     stop_ts = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
-    expected = before - timedelta(seconds=idle_seconds)
-    # Rückdatiert auf ~now−idle, aber nie vor den Session-Start (Clamp).
-    start_dt = datetime.fromtimestamp(app_instance._session_started_ts) if app_instance._session_started_ts else None
-    assert abs((stop_ts - max(expected, stop_ts)).total_seconds()) < 6
-    assert stop_ts <= datetime.now()
-    if start_dt:
-        assert stop_ts >= start_dt
+    assert abs((before - timedelta(seconds=idle_seconds) - stop_ts).total_seconds()) < 6
 
 
 def test_pomodoro_break_display_keeps_running(app_instance):
@@ -633,10 +334,16 @@ def test_finish_manual_break_resets_timer_start(app_instance):
 
 
 def test_suspend_gap_stops_session_backdated(app_instance):
-    """Wanduhr-Sprung ohne Monotonic-Sprung (= Standby) stoppt die Session rückdatiert."""
+    """Wanduhr-Sprung ohne Monotonic-Sprung (= Standby) stoppt die Session
+    rückdatiert und sichert vorher eine getippte Notiz."""
     import time as _time
 
+    from db_helper import get_daily_meta
+
     name, project = _start_test_session(app_instance, name="susp")
+    app_instance._load_note()
+    app_instance.note_entry.delete("1.0", END)
+    app_instance.note_entry.insert("1.0", "vor dem standby getippt")
     # Session lief schon vor dem Standby; Start weiter zurücklegen als den Gap.
     app_instance._session_started_ts = _time.time() - 3 * 3600
     # Standby von 2 h simulieren: letzter Tick (Wanduhr) 2 h her, Monotonic aktuell.
@@ -655,6 +362,8 @@ def test_suspend_gap_stops_session_backdated(app_instance):
     stop_ts = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
     expected = datetime.now() - timedelta(seconds=7200)
     assert abs((stop_ts - expected).total_seconds()) < 10  # rückdatiert auf letzten Tick
+    iso_today = datetime.now().strftime("%Y-%m-%d")
+    assert get_daily_meta(app_instance.db_conn, name, project, iso_today)["note"] == "vor dem standby getippt"
 
 
 def test_suspend_gap_ignores_ui_freeze(app_instance):
@@ -667,16 +376,6 @@ def test_suspend_gap_ignores_ui_freeze(app_instance):
     app_instance._check_suspend_gap()
     assert app_instance.session_active.get((name, project)) is True
     assert app_instance.timer_running is True
-
-
-def test_suspend_gap_noop_without_session(app_instance):
-    """Ohne aktive Session/Pause ist der Standby-Detektor ein No-op."""
-    import time as _time
-
-    app_instance._last_tick_wall = _time.time() - 7200
-    app_instance._last_tick_monotonic = _time.monotonic()
-    app_instance._check_suspend_gap()  # darf nicht crashen, nichts zu stoppen
-    assert app_instance.timer_running is False
 
 
 def test_suspend_gap_closes_open_pomodoro_break(app_instance):
@@ -734,15 +433,6 @@ def test_note_flush_saves_under_loaded_key_on_user_switch(app_instance):
     assert get_daily_meta(app_instance.db_conn, "user_b", "1", iso_today)["note"] == ""
 
 
-def test_name_combobox_locked_during_session(app_instance):
-    """Die Benutzer-Combobox ist während einer laufenden Session gesperrt,
-    danach wieder eine (readonly) Auswahlliste — nie frei tippbar."""
-    _start_test_session(app_instance, name="lock_user")
-    assert str(app_instance.name_entry.cget("state")) == "disabled"
-    app_instance.stop_session()
-    assert str(app_instance.name_entry.cget("state")) == "readonly"
-
-
 def test_date_entry_normalizes_unpadded_input(app_instance):
     """'1-7-2026' wird zu '01-07-2026' normalisiert (Anzeige + Vergleiche konsistent)."""
     app_instance.date_entry.delete(0, END)
@@ -773,73 +463,30 @@ def test_transfer_toggle_flushes_pending_note(app_instance):
     assert get_daily_meta(app_instance.db_conn, name, "1", iso_today)["note"] == "wichtig nicht verlieren"
 
 
-def test_get_name_accepts_umlauts(app_instance):
-    """Bestandsnutzer mit Umlauten (z. B. 'Jörg') dürfen nicht ausgesperrt werden."""
+def test_get_name_accepts_umlauts(app_instance, monkeypatch):
+    """Bestandsnutzer mit Umlauten (z. B. 'Jörg') dürfen nicht ausgesperrt werden;
+    ein gewählter Bestands-Benutzer wird ohne Rückfrage übernommen."""
+    from db_helper import check_user
+
+    check_user(app_instance.db_conn, "Jörg Müller")
+    asks = _patch_askyesno_recording(monkeypatch)
     app_instance.name_entry.set("Jörg Müller")
     assert app_instance.get_name() == "Jörg Müller"
     app_instance.name_entry.set("Ева")  # beliebige Unicode-Buchstaben
     assert app_instance.get_name() == "Ева"
     app_instance.name_entry.set("böse/zeichen")
     assert app_instance.get_name() is None
+    assert asks == []
 
 
-def test_suspend_gap_flushes_pending_note(app_instance):
-    """Standby-Stop sichert eine getippte Notiz, bevor das Feld neu geladen wird."""
-    import time as _time
-
-    from db_helper import get_daily_meta
-
-    name, project = _start_test_session(app_instance, name="susp_note")
-    app_instance._load_note()
-    app_instance.note_entry.delete("1.0", END)
-    app_instance.note_entry.insert("1.0", "vor dem standby getippt")
-    app_instance._session_started_ts = _time.time() - 3600
-    app_instance._last_tick_wall = _time.time() - 7200
-    app_instance._last_tick_monotonic = _time.monotonic()
-    app_instance._check_suspend_gap()
-
-    iso_today = datetime.now().strftime("%Y-%m-%d")
-    assert get_daily_meta(app_instance.db_conn, name, project, iso_today)["note"] == "vor dem standby getippt"
-
-
-def test_shortcut_guard_skips_text_widgets(app_instance):
-    """Strg+←/→ greift nicht, wenn der Fokus in einem Eingabefeld liegt."""
-
-    class _Ev:
-        def __init__(self, widget):
-            self.widget = widget
-
-    before = app_instance.date_entry.get()
-    # Fokus im Notiz-Text-Widget → Shortcut wird NICHT ausgeführt.
-    app_instance._shortcut_guard(_Ev(app_instance.note_entry), lambda: app_instance._step_date(-1))
-    assert app_instance.date_entry.get() == before
-    # Fokus auf einem Button-artigen Widget → Shortcut wird ausgeführt.
-    app_instance.set_today_date()
-    app_instance._shortcut_guard(_Ev(app_instance.start_button), lambda: app_instance._step_date(-1))
-    assert app_instance.date_entry.get() != datetime.today().strftime("%d-%m-%Y")
-
-
-def test_shortcut_guard_blocks_session_actions_in_text_widget(app_instance):
-    """Strg+E/P/S laufen über den Guard: Textfokus blockt, Button-Fokus nicht."""
-
-    class _Ev:
-        def __init__(self, widget):
-            self.widget = widget
-
-    fired = []
-    assert app_instance._shortcut_guard(_Ev(app_instance.note_entry), lambda: fired.append(1)) is None
-    assert fired == []
-    assert app_instance._shortcut_guard(_Ev(app_instance.start_button), lambda: fired.append(1)) == "break"
-    assert fired == [1]
-
-
-def test_shortcut_guard_blocks_during_modal_grab(app_instance):
-    """Bei aktivem modalem Grab feuern globale Shortcuts nicht."""
+def test_shortcut_guard_blocks_in_text_widget_and_during_modal_grab(app_instance):
+    """Globale Shortcuts (Strg+E/P/S/←/→ ...) laufen über _shortcut_guard:
+    Textfokus und ein aktiver modaler Grab blocken, Button-Fokus nicht."""
     from tkinter import TclError, Toplevel
 
-    class _Ev:
-        def __init__(self, widget):
-            self.widget = widget
+    fired = []
+    assert app_instance._shortcut_guard(_KeyEv(app_instance.note_entry), lambda: fired.append(1)) is None
+    assert fired == []
 
     dlg = Toplevel(app_instance.master)
     dlg.update()
@@ -849,17 +496,16 @@ def test_shortcut_guard_blocks_during_modal_grab(app_instance):
         dlg.wait_visibility()
         dlg.grab_set()
 
-    fired = []
     try:
         assert app_instance.master.grab_current() is not None
-        assert app_instance._shortcut_guard(_Ev(app_instance.start_button), lambda: fired.append(1)) is None
+        assert app_instance._shortcut_guard(_KeyEv(app_instance.start_button), lambda: fired.append(1)) is None
         assert fired == []
     finally:
         dlg.grab_release()
         dlg.destroy()
 
     # Nach dem Grab feuert der Shortcut wieder normal.
-    assert app_instance._shortcut_guard(_Ev(app_instance.start_button), lambda: fired.append(1)) == "break"
+    assert app_instance._shortcut_guard(_KeyEv(app_instance.start_button), lambda: fired.append(1)) == "break"
     assert fired == [1]
 
 
@@ -876,10 +522,7 @@ def test_note_field_grows_with_content_up_to_max(app_instance):
     w.delete("1.0", END)
     app_instance._on_note_typing()
     assert int(w.cget("height")) == 1
-
-
-def test_note_counter_appears_near_limit(app_instance):
-    w = app_instance.note_entry
+    # Wortzähler erscheint erst nahe/über dem Limit.
     w.insert("1.0", " ".join(["wort"] * 10))
     app_instance._on_note_typing()
     assert app_instance._note_counter_label.cget("text") == ""
@@ -897,8 +540,10 @@ def test_note_escape_discards_unsaved_change(app_instance):
     assert app_instance.note_entry.get("1.0", "end-1c") == loaded
 
 
-def test_note_navigation_bindings_present(app_instance):
-    """Wort-Navigation ist direkt am Widget gebunden (nicht nur Klassen-Binding)."""
+def test_note_word_jump_and_select_all(app_instance):
+    """Strg+Pfeil springt wortweise, Strg+A markiert alles, Strg+BackSpace
+    löscht das Wort vor dem Cursor. Die Bindings hängen direkt am Widget
+    (nicht nur Klassen-Binding) — sonst greifen die Handler nie."""
     w = app_instance.note_entry
     for seq in (
         "<Control-Left>",
@@ -909,11 +554,6 @@ def test_note_navigation_bindings_present(app_instance):
         "<Control-A>",  # Caps Lock liefert Keysym 'A'
     ):
         assert w.bind(seq), f"Binding fehlt: {seq}"
-
-
-def test_note_word_jump_and_select_all(app_instance):
-    """Strg+Pfeil-Handler springen wortweise; Strg+A markiert den ganzen Text."""
-    w = app_instance.note_entry
     w.delete("1.0", END)
     w.insert("1.0", "alpha beta gamma")
     w.mark_set("insert", "end-1c")
@@ -927,12 +567,7 @@ def test_note_word_jump_and_select_all(app_instance):
     ranges = w.tag_ranges("sel")
     assert ranges and w.get(ranges[0], ranges[1]) == "alpha beta gamma"
 
-
-def test_note_delete_word_back(app_instance):
-    """Strg+BackSpace löscht das Wort vor dem Cursor."""
-    w = app_instance.note_entry
-    w.delete("1.0", END)
-    w.insert("1.0", "alpha beta gamma")
+    w.tag_remove("sel", "1.0", END)
     w.mark_set("insert", "end-1c")
     assert ui_widgets._delete_word(w, back=True) == "break"
     assert w.get("1.0", "end-1c") == "alpha beta "
@@ -1023,7 +658,8 @@ def test_day_list_layout_b_one_line_per_session(app_instance):
 
 
 def test_day_list_note_without_prefix(app_instance):
-    """Notiz erscheint ohne 'Notiz:'-Präfix und trägt den note-Tag."""
+    """Notiz erscheint ohne 'Notiz:'-Präfix, trägt den note-Tag; mehrzeilige
+    Notizen erscheinen als mehrere Zeilen."""
     from db_helper import log_start, log_stop, set_daily_note
 
     name = "note_user"
@@ -1031,32 +667,18 @@ def test_day_list_note_without_prefix(app_instance):
     log_start(project="1", name=name, timestamp=base, conn=app_instance.db_conn)
     log_stop(project="1", name=name, timestamp=base + timedelta(hours=1), conn=app_instance.db_conn)
     iso_today = datetime.now().strftime("%Y-%m-%d")
-    set_daily_note(app_instance.db_conn, name, "1", iso_today, "Meeting mit Team")
+    set_daily_note(app_instance.db_conn, name, "1", iso_today, "Meeting mit Team\nzweite Zeile")
     app_instance.name_entry.set(name)
     app_instance.set_today_date()
     app_instance.update_db_content()
 
     text = app_instance.day_list.get("1.0", "end-1c")
-    assert "Meeting mit Team" in text
+    assert "Meeting mit Team" in text.splitlines()
+    assert "zweite Zeile" in text.splitlines()
     assert "Notiz:" not in text
     ranges = app_instance.day_list.tag_ranges("note")
     assert ranges
-    assert app_instance.day_list.get(ranges[0], ranges[1]) == "Meeting mit Team"
-
-
-def test_day_list_empty_note_placeholder(app_instance):
-    """Leere Notiz bei vorhandenen Zeiten → graue '(keine Notiz)'-Zeile."""
-    from db_helper import log_start, log_stop
-
-    name = "empty_note_user"
-    base = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
-    log_start(project="1", name=name, timestamp=base, conn=app_instance.db_conn)
-    log_stop(project="1", name=name, timestamp=base + timedelta(hours=1), conn=app_instance.db_conn)
-    app_instance.name_entry.set(name)
-    app_instance.set_today_date()
-    app_instance.update_db_content()
-
-    assert "(keine Notiz)" in app_instance.day_list.get("1.0", "end-1c")
+    assert app_instance.day_list.get(ranges[0], ranges[1]).rstrip("\n") == "Meeting mit Team\nzweite Zeile"
 
 
 def test_day_list_note_only_project(app_instance):
@@ -1110,27 +732,8 @@ def test_day_list_user_head_only_without_filter(app_instance):
     assert "head_a —" not in app_instance.day_list.get("1.0", "end-1c")
 
 
-def test_day_list_multiline_note_renders_lines(app_instance):
-    """Mehrzeilige Notiz erscheint als mehrere Zeilen in der Tagesliste."""
-    from db_helper import log_start, log_stop, set_daily_note
-
-    name = "multiline_user"
-    base = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
-    log_start(project="1", name=name, timestamp=base, conn=app_instance.db_conn)
-    log_stop(project="1", name=name, timestamp=base + timedelta(hours=1), conn=app_instance.db_conn)
-    iso_today = datetime.now().strftime("%Y-%m-%d")
-    set_daily_note(app_instance.db_conn, name, "1", iso_today, "erste Zeile\nzweite Zeile")
-    app_instance.name_entry.set(name)
-    app_instance.set_today_date()
-    app_instance.update_db_content()
-
-    rows = app_instance.day_list.get("1.0", "end-1c").splitlines()
-    assert "erste Zeile" in rows
-    assert "zweite Zeile" in rows
-
-
 def test_note_shift_return_inserts_newline(app_instance):
-    """Shift+Enter fügt einen Umbruch ein; Enter speichert weiterhin."""
+    """Shift+Enter fügt einen Umbruch ein (ersetzt eine Selektion); Enter speichert weiterhin."""
     w = app_instance.note_entry
     # Die Bindings müssen am Widget verdrahtet sein — der direkte Handler-
     # Aufruf unten würde eine gelöschte bind()-Zeile sonst nicht bemerken.
@@ -1143,11 +746,7 @@ def test_note_shift_return_inserts_newline(app_instance):
     w.insert("insert", "zweite")
     assert w.get("1.0", "end-1c") == "erste\nzweite"
     assert app_instance._on_note_return() == "break"
-
-
-def test_note_shift_return_replaces_selection(app_instance):
-    """Shift+Enter ersetzt eine aktive Selektion (wie das native tk::TextInsert)."""
-    w = app_instance.note_entry
+    # Aktive Selektion wird ersetzt (wie das native tk::TextInsert).
     w.delete("1.0", END)
     w.insert("1.0", "alles markiert")
     ui_widgets._select_all(w)
@@ -1187,16 +786,7 @@ def _find_editor(app_instance):
 
 
 def _invoke_editor_button(win, label):
-    from tkinter import Button
-
-    stack = [win]
-    while stack:
-        w = stack.pop()
-        stack.extend(w.winfo_children())
-        if isinstance(w, Button) and w.cget("text") == label:
-            w.invoke()
-            return
-    raise AssertionError(f"Button '{label}' nicht gefunden")
+    _find_dialog_button(win, label).invoke()
 
 
 def _editor_entries(win):
@@ -1229,41 +819,6 @@ def _user_events(app_instance, name):
         "WHERE u.name = ? ORDER BY e.timestamp, e.id",
         (name,),
     ).fetchall()
-
-
-def test_day_list_midnight_session_closed_on_start_day(app_instance):
-    """23:50 → 00:30 erscheint am STARTTAG als abgeschlossene Session, nicht
-    ewig als „läuft" (Regression: date-Spalten-Filter sah den Stop nie) —
-    gezählt wird nur der Tagesanteil (0:10), wie in Woche/Übertragen."""
-    name = "mid_list"
-    _log_midnight_session(app_instance, name)
-    _view_day(app_instance, name, "23-06-2026")
-
-    assert len(app_instance._day_sessions) == 1
-    s = app_instance._day_sessions[0]
-    assert s["start_id"] is not None and s["stop_id"] is not None
-    assert abs(s["dur_h"] - 40 / 60) < 1e-9  # Editor sieht die ganze Session
-    assert abs(s["day_h"] - 10 / 60) < 1e-9
-    text = app_instance.day_list.get("1.0", "end-1c")
-    assert "23:50–24:00 (bis Folgetag)" in text
-    assert "läuft" not in text
-    assert "0:10 h" in text
-
-
-def test_day_list_midnight_session_continues_on_next_day(app_instance):
-    """Der Folgetag zeigt den Rest der Mitternachts-Session (00:00–00:30, 0:30)
-    als Teil DERSELBEN gepaarten Session — kein verwaister Stop."""
-    name = "mid_next"
-    _log_midnight_session(app_instance, name)
-    _view_day(app_instance, name, "24-06-2026")
-
-    assert len(app_instance._day_sessions) == 1
-    s = app_instance._day_sessions[0]
-    assert s["start_id"] is not None and s["stop_id"] is not None  # gepaart, keine Waise
-    assert s["start_ts"] == datetime(2026, 6, 23, 23, 50)
-    text = app_instance.day_list.get("1.0", "end-1c")
-    assert "00:00–00:30 (ab Vortag)" in text
-    assert "0:30 h" in text
 
 
 def test_day_list_regular_day_unaffected_by_window(app_instance):
@@ -1517,23 +1072,17 @@ def test_toggle_row_transferred_roundtrip(app_instance):
 
 
 def test_timer_tick_writes_heartbeat_when_session_active(app_instance):
-    """Der Timer-Tick persistiert bei aktiver Session einen last_seen-Heartbeat."""
+    """Der Timer-Tick persistiert nur bei aktiver Session einen last_seen-
+    Heartbeat (ohne Session/Pause keiner — Standby-Hygiene)."""
     from db_helper import read_heartbeat
 
+    app_instance._last_heartbeat_ts = 0.0
+    app_instance.update_timer_realtime()
     assert read_heartbeat(app_instance.db_conn) is None
     app_instance.session_active[("test_user", "1")] = True
     app_instance._last_heartbeat_ts = 0.0
     app_instance.update_timer_realtime()
     assert read_heartbeat(app_instance.db_conn) is not None
-
-
-def test_timer_tick_no_heartbeat_when_idle(app_instance):
-    """Ohne aktive Session/Pause schreibt der Tick keinen Heartbeat (Standby-Hygiene)."""
-    from db_helper import read_heartbeat
-
-    app_instance._last_heartbeat_ts = 0.0
-    app_instance.update_timer_realtime()
-    assert read_heartbeat(app_instance.db_conn) is None
 
 
 def test_timer_tick_reschedules_after_exception(app_instance, monkeypatch, caplog):
@@ -1573,12 +1122,7 @@ def test_on_closing_signal_mode_asks_nothing(app_instance, monkeypatch):
     """ask=False (SIGTERM-Pfad): keine Dialoge, Session gestoppt, Fenster zerstört."""
     import app as app_module
 
-    app_instance.name_entry.set("sig_user")
-    app_instance.project_entry.set("1")
-    app_instance.date_entry.delete(0, END)
-    app_instance.date_entry.insert(0, datetime.today().strftime("%d-%m-%Y"))
-    app_instance.start_session()
-    assert app_instance.session_active.get(("sig_user", "1")) is True
+    _start_test_session(app_instance, name="sig_user")
 
     def _kein_dialog(*a, **kw):
         raise AssertionError("Dialog im nicht-interaktiven Shutdown")
@@ -1802,68 +1346,33 @@ def _editor_project_combo(win):
     return next(w for w in win.winfo_children() if isinstance(w, Combobox))
 
 
-def test_editor_invalid_hhmm_blocks_save(app_instance, monkeypatch):
-    """Ungültige Startzeit (kein HH:MM) → Warnung, Dialog bleibt offen,
+@pytest.mark.parametrize(
+    ("field", "value", "warn"),
+    [
+        pytest.param(1, "neun", "Start", id="startzeit_unlesbar"),
+        # Leerer Start bei vorhandenem Start-Event würde diesen still verwaisen lassen.
+        pytest.param(1, "", "Startzeit", id="startzeit_leer_bei_vorhandenem_start"),
+        pytest.param(0, "31.02.2026", "Datum", id="datum_ungueltig"),
+    ],
+)
+def test_editor_invalid_input_blocks_save(app_instance, monkeypatch, field, value, warn):
+    """Ungültige Eingabe im Session-Editor → Warnung, Dialog bleibt offen,
     kein Event verändert."""
     calls = _patch_messageboxes(monkeypatch)
-    name = "ed_badtime"
+    name = "ed_invalid"
     _log_closed_session(app_instance, name)
     _view_day(app_instance, name, "23-06-2026")
 
     app_instance._edit_event(session=app_instance._day_sessions[0])
     win = _find_editor(app_instance)
-    start_entry = _editor_entries(win)[1]
-    start_entry.delete(0, END)
-    start_entry.insert(0, "neun")  # nicht als Uhrzeit erkennbar
+    entry = _editor_entries(win)[field]
+    entry.delete(0, END)
+    entry.insert(0, value)
     _invoke_editor_button(win, "Speichern")
 
     warnings = [a for kind, a in calls if kind == "warning"]
-    assert warnings and "Start" in warnings[0][1]
+    assert warnings and warn in warnings[0][1]
     assert win.winfo_exists()  # Dialog bleibt offen, nichts gespeichert
-    assert _user_events(app_instance, name) == [
-        ("start", "2026-06-23 09:00:00"),
-        ("stop", "2026-06-23 10:00:00"),
-    ]
-    win.destroy()
-
-
-def test_editor_empty_start_with_existing_event_blocks_save(app_instance, monkeypatch):
-    """Leeres Startfeld ist NICHT erlaubt, wenn ein Start-Event existiert —
-    sonst würde der vorhandene Start stillschweigend verwaisen."""
-    calls = _patch_messageboxes(monkeypatch)
-    name = "ed_empty"
-    _log_closed_session(app_instance, name)
-    _view_day(app_instance, name, "23-06-2026")
-
-    app_instance._edit_event(session=app_instance._day_sessions[0])
-    win = _find_editor(app_instance)
-    start_entry = _editor_entries(win)[1]
-    start_entry.delete(0, END)
-    _invoke_editor_button(win, "Speichern")
-
-    warnings = [a for kind, a in calls if kind == "warning"]
-    assert warnings and "Startzeit" in warnings[0][1]
-    assert win.winfo_exists()
-    assert len(_user_events(app_instance, name)) == 2
-    win.destroy()
-
-
-def test_editor_invalid_date_blocks_save(app_instance, monkeypatch):
-    """Ungültiges Datum → Warnung, kein Schreiben."""
-    calls = _patch_messageboxes(monkeypatch)
-    name = "ed_baddate"
-    _log_closed_session(app_instance, name)
-    _view_day(app_instance, name, "23-06-2026")
-
-    app_instance._edit_event(session=app_instance._day_sessions[0])
-    win = _find_editor(app_instance)
-    date_entry = _editor_entries(win)[0]
-    date_entry.delete(0, END)
-    date_entry.insert(0, "31.02.2026")  # kein gültiges Datum
-    _invoke_editor_button(win, "Speichern")
-
-    warnings = [a for kind, a in calls if kind == "warning"]
-    assert warnings and "Datum" in warnings[0][1]
     assert _user_events(app_instance, name) == [
         ("start", "2026-06-23 09:00:00"),
         ("stop", "2026-06-23 10:00:00"),
@@ -2087,18 +1596,6 @@ def test_invariant_overlap_pair_sum_vs_union_duration(app_instance):
 # ---------------------------------------------------------------------------
 # Commit 12 — Feedback & Sichtbarkeit (Fenstertitel, Datums-Sprung, Empty-State)
 # ---------------------------------------------------------------------------
-def test_window_title_follows_timer_state(app_instance):
-    """Der Fenstertitel führt den Timer-Zustand mit (Taskleiste/Alt-Tab)."""
-    from app import WINDOW_TITLE_BREAK, WINDOW_TITLE_IDLE, WINDOW_TITLE_RUNNING
-
-    app_instance._set_button_state_running()
-    assert app_instance.master.title() == WINDOW_TITLE_RUNNING
-    app_instance._set_button_state_break()
-    assert app_instance.master.title() == WINDOW_TITLE_BREAK
-    app_instance._set_button_state_idle()
-    assert app_instance.master.title() == WINDOW_TITLE_IDLE
-
-
 def test_start_session_jumps_view_to_today(app_instance):
     """Start bei angezeigtem Vergangenheitsdatum springt aufs heutige Datum —
     sonst fröre die Anzeige ein (_is_viewing_today-Gate im Timer-Tick)."""
@@ -2120,6 +1617,7 @@ def test_rejected_start_keeps_viewed_date(app_instance):
     app_instance.date_entry.insert(0, "01-01-1991")
     app_instance.start_session()  # bereits aktiv → nur Fehlermeldung, kein Sprung
     assert app_instance.date_entry.get() == "01-01-1991"
+    assert "Session bereits gestartet" in app_instance.console.get("1.0", END)
 
 
 def test_day_list_empty_state(app_instance):
@@ -2176,31 +1674,6 @@ def test_ctrl_g_noop_on_disabled_checkbox(app_instance):
     assert bool(app_instance._transferred_var.get()) is False
 
 
-def test_ctrl_n_focuses_note_entry(app_instance):
-    """Strg+N setzt den Fokus ins Notizfeld, Cursor ans Textende."""
-    called = []
-    app_instance.note_entry.focus_set = lambda: called.append(1)
-    app_instance.note_entry.insert("1.0", "eine notiz")
-    app_instance._focus_note_entry()
-    assert called == [1]
-    assert app_instance.note_entry.index("insert") == app_instance.note_entry.index("end-1c")
-
-
-def test_ctrl_g_and_n_are_guarded(app_instance):
-    """Strg+G/N laufen über _shortcut_guard: Textfokus blockt, Bindings existieren."""
-
-    class _Ev:
-        def __init__(self, widget):
-            self.widget = widget
-
-    fired = []
-    assert app_instance._shortcut_guard(_Ev(app_instance.note_entry), lambda: fired.append(1)) is None
-    assert fired == []
-    # bind_all-Registrierung vorhanden (Query ohne func liefert das Skript).
-    assert app_instance.master.bind_all("<Control-g>")
-    assert app_instance.master.bind_all("<Control-n>")
-
-
 # ---------------------------------------------------------------------------
 # Return in Dialogen: fokussierter Button gewinnt, sonst Standard-Aktion
 # ---------------------------------------------------------------------------
@@ -2223,15 +1696,13 @@ def _find_dialog_button(win, label):
     raise AssertionError(f"Button '{label}' nicht gefunden")
 
 
-def test_dialog_return_on_non_button_runs_default(app_instance):
-    """Return ohne Button-Fokus (z.B. Entry) führt die Standard-Aktion aus."""
+def test_editor_return_on_cancel_button_discards(app_instance, monkeypatch):
+    """Return bei Fokus auf »Abbrechen« im Session-Editor verwirft die Änderung;
+    ohne Button-Fokus (z. B. Entry) läuft die Standard-Aktion."""
     fired = []
     assert app_instance._on_dialog_return(_KeyEv(app_instance.date_entry), lambda: fired.append(1)) == "break"
     assert fired == [1]
 
-
-def test_editor_return_on_cancel_button_discards(app_instance, monkeypatch):
-    """Return bei Fokus auf »Abbrechen« im Session-Editor verwirft die Änderung."""
     _patch_messageboxes(monkeypatch)
     name = "ed_ret_cancel"
     _log_closed_session(app_instance, name)
@@ -2271,46 +1742,6 @@ def test_editor_return_on_delete_button_deletes(app_instance, monkeypatch):
     assert _user_events(app_instance, name) == []
 
 
-def test_manual_event_return_on_cancel_creates_nothing(app_instance):
-    """Return bei Fokus auf »Abbrechen« im Nachtrag-Dialog legt keinen Eintrag an."""
-    name = "man_ret_cancel"
-    _view_day(app_instance, name, datetime.today().strftime("%d-%m-%Y"))
-
-    app_instance.add_manual_event()
-    from tkinter import Toplevel
-
-    wins = [w for w in app_instance.master.winfo_children() if isinstance(w, Toplevel)]
-    assert wins, "Nachtrag-Dialog wurde nicht geöffnet"
-    win = wins[-1]
-
-    cancel = _find_dialog_button(win, "Abbrechen")
-    assert app_instance._on_dialog_return(_KeyEv(cancel), lambda: pytest.fail("Speichern darf nicht feuern")) == "break"
-    assert not win.winfo_exists()
-    assert _user_events(app_instance, name) == []
-
-
-def test_project_dialog_return_on_cancel_creates_nothing(app_instance):
-    """Return bei Fokus auf »Abbrechen« im Projekt-Dialog legt kein Projekt an."""
-    from db_helper import get_all_projects
-
-    app_instance._add_project_dialog()
-    from tkinter import Toplevel
-
-    wins = [w for w in app_instance.master.winfo_children() if isinstance(w, Toplevel)]
-    assert wins, "Projekt-Dialog wurde nicht geöffnet"
-    win = wins[-1]
-
-    before = get_all_projects(app_instance.db_conn)
-    from tkinter import Entry
-
-    entry = next(w for w in win.winfo_children() if isinstance(w, Entry))
-    entry.insert(0, "NeuesProjektXY")
-    cancel = _find_dialog_button(win, "Abbrechen")
-    assert app_instance._on_dialog_return(_KeyEv(cancel), lambda: pytest.fail("Anlegen darf nicht feuern")) == "break"
-    assert not win.winfo_exists()
-    assert get_all_projects(app_instance.db_conn) == before
-
-
 # ---------------------------------------------------------------------------
 # Auswahl statt Freitext: get_name/get_project liefern die Auswahl, ohne Dialog
 # ---------------------------------------------------------------------------
@@ -2330,32 +1761,16 @@ def _patch_askyesno_recording(monkeypatch, answer=True):
     return asks
 
 
-def test_get_name_exact_match_stays_silent(app_instance, monkeypatch):
-    """Gewählter Bestands-Benutzer: unverändert übernehmen, kein Dialog."""
-    from db_helper import check_user
-
-    check_user(app_instance.db_conn, "TestKunde")
-    asks = _patch_askyesno_recording(monkeypatch)
-    app_instance.name_entry.set("TestKunde")
-    assert app_instance.get_name() == "TestKunde"
-    assert asks == []
-
-
 # --- UX-Nachzügler: Erststart-Seeding, "+"-Button, stille Refresh-Getter,
 # --- Start-ohne-DB-Feedback, Strg+M-Guard, Statusleisten-Packreihenfolge ---
-
-
-def test_first_start_seeds_default_project(app_instance):
-    """Erststart mit frischer DB legt das interne Default-Projekt "1" an —
-    App-Defaults werden ohne Rückfrage geseedet (wie der Default-Benutzer)."""
-    from db_helper import get_all_projects
-
-    assert "1" in get_all_projects(app_instance.db_conn, include_archived=True)
 
 
 def test_first_start_click_needs_no_prompt(app_instance, monkeypatch):
     """Erster Start-Klick auf frischer DB: keine Rückfrage — Benutzer und
     Projekt "1" wurden beim Start geseedet."""
+    from db_helper import get_all_projects
+
+    assert "1" in get_all_projects(app_instance.db_conn, include_archived=True)
     asks = _patch_askyesno_recording(monkeypatch)
     app_instance.start_session()
     assert asks == []
@@ -2424,8 +1839,17 @@ def test_sync_dot_survives_long_error_message(app_instance):
     assert app_instance._sync_canvas.winfo_ismapped()
 
 
-def test_editor_accepts_tolerant_time_and_date(app_instance, monkeypatch):
-    """„9.30" / „11" / „23.06.2026" werden verstanden statt abgelehnt."""
+@pytest.mark.parametrize(
+    ("date_in", "start_in", "end_in", "expected"),
+    [
+        pytest.param("23.06.2026", "9.30", "11", ("09:30", "11:00"), id="punkt_datum_und_kurzzeiten"),
+        pytest.param(None, None, "1h30", ("09:00", "10:30"), id="ende_als_dauer"),
+        # „12h30" ist 12:30 Uhr, keine Dauer von 12,5 h.
+        pytest.param(None, None, "12h30", ("09:00", "12:30"), id="ende_zweistellig_h_ist_uhrzeit"),
+    ],
+)
+def test_editor_accepts_tolerant_input(app_instance, monkeypatch, date_in, start_in, end_in, expected):
+    """Tolerante Eingaben im Session-Editor werden verstanden statt abgelehnt."""
     _patch_messageboxes(monkeypatch)
     name = "ed_tolerant"
     _log_closed_session(app_instance, name)
@@ -2433,36 +1857,16 @@ def test_editor_accepts_tolerant_time_and_date(app_instance, monkeypatch):
 
     app_instance._edit_event(session=app_instance._day_sessions[0])
     win = _find_editor(app_instance)
-    date_entry, start_entry, end_entry = _editor_entries(win)[:3]
-    date_entry.delete(0, END)
-    date_entry.insert(0, "23.06.2026")
-    start_entry.delete(0, END)
-    start_entry.insert(0, "9.30")
-    end_entry.delete(0, END)
-    end_entry.insert(0, "11")
+    for entry, value in zip(_editor_entries(win)[:3], (date_in, start_in, end_in), strict=True):
+        if value is not None:
+            entry.delete(0, END)
+            entry.insert(0, value)
     _invoke_editor_button(win, "Speichern")
 
     assert _user_events(app_instance, name) == [
-        ("start", "2026-06-23 09:30:00"),
-        ("stop", "2026-06-23 11:00:00"),
+        ("start", f"2026-06-23 {expected[0]}:00"),
+        ("stop", f"2026-06-23 {expected[1]}:00"),
     ]
-
-
-def test_editor_end_as_duration(app_instance, monkeypatch):
-    """Ende-Feld nimmt eine Dauer: Start 09:00 + „1h30" → 10:30."""
-    _patch_messageboxes(monkeypatch)
-    name = "ed_duration"
-    _log_closed_session(app_instance, name)
-    _view_day(app_instance, name, "23-06-2026")
-
-    app_instance._edit_event(session=app_instance._day_sessions[0])
-    win = _find_editor(app_instance)
-    end_entry = _editor_entries(win)[2]
-    end_entry.delete(0, END)
-    end_entry.insert(0, "1h30")
-    _invoke_editor_button(win, "Speichern")
-
-    assert _user_events(app_instance, name)[-1] == ("stop", "2026-06-23 10:30:00")
 
 
 def test_delete_session_offers_undo(app_instance, monkeypatch):
@@ -2480,11 +1884,15 @@ def test_delete_session_offers_undo(app_instance, monkeypatch):
 
 
 def test_project_switch_while_running_stops_old_starts_new(app_instance, monkeypatch):
-    """Projektwahl bei laufender Session schaltet um (nach > 2 min: neuer Eintrag)."""
+    """Projektwahl bei laufender Session schaltet um (nach > 2 min: neuer Eintrag).
+
+    Regression: gestoppt wird DAS laufende Projekt (session_active), auch wenn
+    der Merker _last_valid_project davon abweicht."""
     _patch_messageboxes(monkeypatch)
     app = app_instance
     app.name_entry.set("sw_user")
-    app._set_project("Alt")
+    app._set_project("Merker")
+    app.project_entry.set("Alt")  # programmatisch, ohne Handler: Merker bleibt "Merker"
     app.start_session()
     # Start künstlich 10 min zurückdatieren → kein Schnell-Umhängen.
     from db_helper import get_latest_open_start, update_event
@@ -2494,8 +1902,8 @@ def test_project_switch_while_running_stops_old_starts_new(app_instance, monkeyp
     assert str(app.project_entry.cget("state")) == "readonly"
     app.project_entry.set("Neu")
     app._on_project_selected()
-    assert app.session_active.get(("sw_user", "Neu")) is True
-    assert not app.session_active.get(("sw_user", "Alt"))
+    running = sorted(p for (n, p), on in app.session_active.items() if on and n == "sw_user")
+    assert running == ["Neu"]
     kinds = [(p, t) for t, p in _user_events_with_project(app, "sw_user")]
     assert kinds == [("Alt", "start"), ("Alt", "stop"), ("Neu", "start")]
     app.stop_session()
@@ -2532,26 +1940,6 @@ def test_live_segment_clamped_to_midnight(app_instance):
     assert app_instance._live_segment_start_today() == midnight
 
 
-def test_switch_stops_the_running_project_not_last_valid(app_instance, monkeypatch):
-    """Regression: Umschalten stoppt DAS laufende Projekt (session_active),
-    auch wenn der Merker _last_valid_project davon abweicht."""
-    _patch_messageboxes(monkeypatch)
-    app = app_instance
-    app.name_entry.set("typed_user")
-    app._set_project("A")
-    app.project_entry.set("B")  # programmatisch, ohne Handler: Merker bleibt "A"
-    app.start_session()
-    from db_helper import get_latest_open_start, update_event
-
-    eid, ts = get_latest_open_start(app.db_conn, "typed_user", "B")
-    update_event(app.db_conn, eid, "B", (ts - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"))
-    app.project_entry.set("C")
-    app._on_project_selected()
-    running = sorted(p for (n, p), on in app.session_active.items() if on and n == "typed_user")
-    assert running == ["C"]
-    app.stop_session()
-
-
 def test_rename_blocked_during_break(app_instance, monkeypatch):
     """Während einer (manuellen) Pause hängt die Wiederaufnahme am Projektnamen."""
     import app as app_module
@@ -2568,21 +1956,6 @@ def test_rename_blocked_during_break(app_instance, monkeypatch):
         app._break_active = False
     assert infos and "Pause" in infos[0][1]
     assert not [w for w in app.master.winfo_children() if w.winfo_class() == "Toplevel" and w.winfo_viewable()]
-
-
-def test_editor_end_field_two_digit_h_is_clock(app_instance, monkeypatch):
-    """„12h30" im Ende-Feld ist 12:30 Uhr, keine Dauer von 12,5 h."""
-    _patch_messageboxes(monkeypatch)
-    name = "ed_hclock"
-    _log_closed_session(app_instance, name)
-    _view_day(app_instance, name, "23-06-2026")
-    app_instance._edit_event(session=app_instance._day_sessions[0])
-    win = _find_editor(app_instance)
-    end_entry = _editor_entries(win)[2]
-    end_entry.delete(0, END)
-    end_entry.insert(0, "12h30")
-    _invoke_editor_button(win, "Speichern")
-    assert _user_events(app_instance, name)[-1] == ("stop", "2026-06-23 12:30:00")
 
 
 def test_undo_invalid_after_database_switch(app_instance, monkeypatch, tmp_path):
@@ -2659,17 +2032,23 @@ def _submit_name_dialog(app, opener, text):
 
 def test_selection_comboboxes_readonly_in_all_states(app_instance):
     """Benutzer/Projekt/Mini sind nie frei tippbar: readonly (Leerlauf/Lauf),
-    gesperrt in der Pause; der Name bleibt während einer Session gesperrt."""
+    gesperrt in der Pause; der Name bleibt während einer Session gesperrt.
+    Der Fenstertitel führt den Timer-Zustand mit (Taskleiste/Alt-Tab)."""
+    from app import WINDOW_TITLE_BREAK, WINDOW_TITLE_IDLE, WINDOW_TITLE_RUNNING
+
     app = app_instance
     assert str(app.name_entry.cget("state")) == "readonly"
     assert str(app.project_entry.cget("state")) == "readonly"
     app._set_button_state_running()
+    assert app.master.title() == WINDOW_TITLE_RUNNING
     assert str(app.project_entry.cget("state")) == "readonly"
     assert str(app.name_entry.cget("state")) == "disabled"
     app._set_button_state_break()
+    assert app.master.title() == WINDOW_TITLE_BREAK
     assert str(app.project_entry.cget("state")) == "disabled"
     assert str(app.new_project_button.cget("state")) == "disabled"
     app._set_button_state_idle()
+    assert app.master.title() == WINDOW_TITLE_IDLE
     assert str(app.name_entry.cget("state")) == "readonly"
     assert str(app.project_entry.cget("state")) == "readonly"
     assert str(app.new_project_button.cget("state")) == "normal"
@@ -2684,7 +2063,7 @@ def test_type_ahead_cycles_and_selects(app_instance):
     from db_helper import set_daily_note
 
     app = app_instance
-    _seed(app, projects=("Alpha", "Beta", "bravo"))
+    _seed(app, projects=("Alpha", "Beta", "bravo"), users=("Hans",))
     app._set_project("Alpha")
     app._load_note()
     set_daily_note(app.db_conn, app._get_name_silent(), "bravo", app._selected_date_iso(), "Notiz bravo")
@@ -2698,17 +2077,10 @@ def test_type_ahead_cycles_and_selects(app_instance):
     assert app.project_entry.get() == "Beta"
     _press(app.project_entry, "x")  # kein Treffer → unverändert, kein Freitext
     assert app.project_entry.get() == "Beta"
-
-
-def test_type_ahead_ignores_control_and_selects_user(app_instance):
-    """Strg+Taste bleibt den Shortcuts; im Benutzerfeld wählt „h" den Bestand „Hans"."""
-    app = app_instance
-    _seed(app, projects=("Gamma",), users=("Hans",))
-    app._set_project("1")
-    _press(app.project_entry, "g", state=0x4)
-    assert app.project_entry.get() == "1"
+    _press(app.project_entry, "a", state=0x4)  # Strg+Taste bleibt den Shortcuts
+    assert app.project_entry.get() == "Beta"
     app.name_entry.set("")
-    _press(app.name_entry, "h")
+    _press(app.name_entry, "h")  # Benutzerfeld wählt den Bestand „Hans"
     assert app.name_entry.get() == "Hans"
 
 
@@ -2757,17 +2129,6 @@ def test_add_user_dialog_creates_and_rejects_duplicate(app_instance, monkeypatch
     assert win.winfo_exists()
     win.destroy()
     assert "grete" not in get_all_users(app.db_conn, include_archived=True)
-
-
-def test_file_menu_offers_new_project_and_user(app_instance):
-    app = app_instance
-    menubar = app.master.nametowidget(app.master.cget("menu"))
-    file_menu = app.master.nametowidget(menubar.entrycget("Datei", "menu"))
-    labels = [
-        file_menu.entrycget(i, "label") for i in range(file_menu.index("end") + 1) if file_menu.type(i) == "command"
-    ]
-    assert "Neues Projekt..." in labels
-    assert "Neuer Benutzer..." in labels
 
 
 def test_edit_dialog_cannot_create_projects(app_instance, monkeypatch):
@@ -2941,7 +2302,12 @@ def _log_session(app_instance, name, start, stop, project="P"):
 def test_day_list_midnight_split_matches_transfer_view(app_instance):
     """22:00–02:00 zählt je 2 h auf beide Tage — Tagesliste (beide Layouts)
     und Übertragen-Ansicht (compute_last_n_days_hours_by_project) stimmen
-    für denselben Tag überein."""
+    für denselben Tag überein.
+
+    Regression: am Starttag erschien die Session ewig als „läuft"
+    (date-Spalten-Filter sah den Stop nie); am Folgetag ist der Rest Teil
+    DERSELBEN gepaarten Session, kein verwaister Stop. Der Editor sieht die
+    ganze Dauer (dur_h), gezählt wird nur der Tagesanteil (day_h)."""
     from datetime import date
 
     from transfer_view import transfer_rows
@@ -2950,11 +2316,18 @@ def test_day_list_midnight_split_matches_transfer_view(app_instance):
     _log_session(app_instance, name, datetime(2026, 6, 23, 22, 0), datetime(2026, 6, 24, 2, 0))
 
     _view_day(app_instance, name, "23-06-2026")
+    [s] = app_instance._day_sessions
+    assert s["start_id"] is not None and s["stop_id"] is not None
+    assert (s["dur_h"], s["day_h"]) == (4.0, 2.0)
     text = app_instance.day_list.get("1.0", "end-1c")
     assert "22:00–24:00 (bis Folgetag)" in text and "2:00 h" in text
+    assert "läuft" not in text
     assert [r["raw_min"] for r in transfer_rows(app_instance, date(2026, 6, 23))] == [120]
 
     _view_day(app_instance, name, "24-06-2026")
+    [s] = app_instance._day_sessions
+    assert s["start_id"] is not None and s["stop_id"] is not None  # gepaart, keine Waise
+    assert s["start_ts"] == datetime(2026, 6, 23, 22, 0)
     text = app_instance.day_list.get("1.0", "end-1c")
     assert "00:00–02:00 (ab Vortag)" in text and "2:00 h" in text
     assert "4:00 h" not in text

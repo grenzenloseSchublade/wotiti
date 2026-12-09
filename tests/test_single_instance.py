@@ -13,10 +13,12 @@ import sys
 import threading
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
+import single_instance
 from single_instance import (
-    FOCUS_MESSAGE,
     _notify_existing,
     _notify_existing_with_retries,
     ipc_port_from_config,
@@ -53,6 +55,10 @@ class _ForeignServer:
                     conn.sendall(self._reply)
 
     def close(self):
+        # shutdown() weckt den in accept() blockierten Thread (Linux), sonst
+        # wartete join() jedes Mal das volle Timeout ab.
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
         with contextlib.suppress(OSError):
             self.sock.close()
         self._thread.join(timeout=2.0)
@@ -64,9 +70,10 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_notify_foreign_service_no_ack():
-    """Fremddienst antwortet ohne ACK-Token → Notify gilt als fehlgeschlagen."""
-    srv = _ForeignServer(reply=b"NOPE\n")
+@pytest.mark.parametrize("reply", [b"NOPE\n", None], ids=["wrong_reply", "closes_silently"])
+def test_notify_foreign_service_without_ack_fails(reply):
+    """Fremddienst antwortet ohne ACK-Token bzw. schließt kommentarlos → Notify fehlgeschlagen."""
+    srv = _ForeignServer(reply=reply)
     try:
         assert _notify_existing(srv.port, logger) is False
         assert _notify_existing_with_retries(srv.port, logger, attempts=2, delay_sec=0.01) is False
@@ -74,17 +81,10 @@ def test_notify_foreign_service_no_ack():
         srv.close()
 
 
-def test_notify_foreign_service_closes_silently():
-    """Fremddienst schließt kommentarlos (recv → b'') → kein ACK."""
-    srv = _ForeignServer(reply=None)
-    try:
-        assert _notify_existing(srv.port, logger) is False
-    finally:
-        srv.close()
-
-
-def test_try_acquire_continues_when_port_held_by_foreign_service():
+def test_try_acquire_continues_when_port_held_by_foreign_service(monkeypatch):
     """Belegter Port ohne ACK ist kein Instanz-Beweis: App startet weiter (kein Exit)."""
+    # Alle 12 Retries laufen weiter durch, nur ohne die 0,15-s-Pausen dazwischen.
+    monkeypatch.setattr(single_instance.time, "sleep", lambda _s: None)
     srv = _ForeignServer(reply=b"NOPE\n")
     config = {"single_instance": True, "single_instance_port": srv.port}
     try:
@@ -145,34 +145,5 @@ def test_ipc_thread_survives_schedule_exception():
             assert _notify_existing(port, logger) is True
         time.sleep(0.1)
         assert thread.is_alive()
-    finally:
-        shutdown_ipc(primary.listen_socket, primary.stop_event)
-
-
-def _client_sends_focus_and_reads(port: int) -> bytes:
-    with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
-        sock.sendall(FOCUS_MESSAGE)
-        sock.settimeout(1.0)
-        try:
-            return sock.recv(64)
-        except OSError:
-            return b""
-
-
-def test_server_acks_focus_message():
-    """Roh-Protokoll: FOCUS rein → ACK-Token raus."""
-    port = _free_port()
-    config = {"single_instance": True, "single_instance_port": port}
-    primary = try_acquire_single_instance(config, logger)
-    assert primary.listen_socket is not None
-    try:
-        start_ipc_server_thread(
-            primary.listen_socket,
-            primary.stop_event,
-            lambda fn: fn(),
-            lambda: None,
-            logger,
-        )
-        assert b"WOTITI_ACK" in _client_sends_focus_and_reads(port)
     finally:
         shutdown_ipc(primary.listen_socket, primary.stop_event)

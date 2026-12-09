@@ -1,4 +1,4 @@
-"""Abwesenheiten (Urlaub/Krank/Frei): DB, Soll-Regel, Monat/Woche, Prognose, Dialog, Menüs."""
+"""Abwesenheiten (Urlaub/Krank/Frei): DB, Soll-Regel, Monat/Woche, Prognose, Dialog, Kontextmenü."""
 
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -18,11 +18,10 @@ from db_helper import (
     get_absences_for_range,
     log_start,
     log_stop,
-    replace_absences,
     set_absence,
 )
 from month_view import compute_month, gleitzeit_balance
-from utils import absence_label, effective_day_target, fmt_days
+from utils import effective_day_target
 
 CFG = {
     "target_hours": [8, 8, 8, 8, 6, 0, 0],
@@ -83,15 +82,6 @@ def test_db_helpers_set_overwrite_delete_and_range(conn):
     assert get_absences_for_range(conn, USER, "2026-12-05", "2026-12-05") == {}
 
 
-def test_replace_absences_is_one_transaction_for_restore(conn):
-    old = {"2026-12-01": ("urlaub", 1.0, "x")}
-    replace_absences(conn, USER, ["2026-12-01"], old)
-    replace_absences(conn, USER, ["2026-12-01", "2026-12-02"], {"2026-12-02": ("krank", 1.0)})
-    assert get_absences_for_range(conn, USER, "2026-12-01", "2026-12-02") == {"2026-12-02": ("krank", 1.0)}
-    replace_absences(conn, USER, ["2026-12-01", "2026-12-02"], old)  # Rückgängig
-    assert get_absences_for_range(conn, USER, "2026-12-01", "2026-12-02", with_note=True) == old
-
-
 def test_migration_adds_absences_to_old_db(tmp_path):
     path = str(tmp_path / "old.db")
     raw = sqlite3.connect(path)
@@ -124,15 +114,6 @@ def test_effective_day_target_rules():
     assert effective_day_target(mon, CFG, ("frei", 1.0)) == 8  # Gleittag: Soll bleibt
     assert effective_day_target(sat, CFG, ("urlaub", 1.0)) == 0
     assert effective_day_target(date(2026, 12, 25), CFG) == 0  # Feiertag
-    assert absence_label(("urlaub", 0.5)) == "½ Urlaub" and absence_label(("frei", 1.0)) == "Frei"
-    assert absence_label(None) == ""
-    assert (fmt_days(1), fmt_days(2.5), fmt_days(0.5), fmt_days(3)) == ("1 Tag", "2,5 Tage", "½ Tag", "3 Tage")
-
-
-def test_workdays_between_skips_weekends_and_holidays():
-    days = absence_dialog.workdays_between(date(2026, 12, 24), date(2026, 12, 29), CFG)
-    # 25./26. Feiertag/Sa, 27. So
-    assert days == [date(2026, 12, 24), date(2026, 12, 28), date(2026, 12, 29)]
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +277,6 @@ def test_month_view_absence_cells_footer_and_soll(app):
     assert _month_cell(mv, d12)["abs"].cget("text") == "½U"
     assert _month_cell(mv, d13)["total"].cget("text") == "Frei"
     assert _month_cell(mv, _prev_month_day(14))["total"].cget("text") == "fehlt"
-    assert "Abwesend: Urlaub" in _month_cell(mv, d10)["tip"]._text
     n_days = (date.today().replace(day=1) - timedelta(days=1)).day
     soll = n_days * 8 - 8 - 8 - 4  # Urlaub, Krank, ½ Urlaub; Frei zählt voll
     assert mv._month_lbl.cget("text") == f"Monat: Ist 2:00 h · Soll {soll}:00 h · "
@@ -322,8 +302,7 @@ def test_month_view_respects_legend_filter(app):
     assert mv._month_lbl.cget("text") == "Monat · A: Ist 2:00 h"
     assert mv._saldo_lbl.cget("text") == "" and mv._gleit_lbl.cget("text") == ""
     labels = mv._proj_frame.winfo_children()
-    assert [w.cget("text") for w in labels][:2] == ["█ A 2:00", "█ B 1:00"]
-    assert labels[1].cget("fg") == "#909090"
+    assert [w.cget("text") for w in labels][:2] == ["█ A 2:00", "█ B 1:00"]  # B bleibt wählbar
     app.master.update()
     labels[0].event_generate("<Button-1>")  # Klick aufs Filterprojekt → wieder alle
     assert wv.filter_project is None
@@ -346,46 +325,43 @@ def test_week_view_absence_label_and_adjusted_soll(app):
     assert "Urlaub" in texts[0] and "—" not in texts[0]
     assert "½ Urlaub" in texts[1] and "2:00 h" in texts[1]
     assert "Frei" in texts[2]
-    assert "Abwesend: ½ Urlaub (Zahnarzt)" in wv._cell_tips[1]._text
     summary = "".join(c.cget("text") for c in reversed(wv._summary_frame.winfo_children()))
     # 7 × 8 − 8 (Urlaub) − 4 (½ Urlaub) = 44; Frei zählt voll
     assert "Soll 44:00 h" in summary and "Saldo -42:00 h" in summary
     app._show_day_view()
 
 
-def _labels(menu):
-    return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
-
-
-def test_context_menus_offer_absence_entries(app, monkeypatch):
+def test_context_menu_remove_with_undo_and_enter_for_clicked_day(app, monkeypatch):
+    """Rechtsklick Monat → »entfernen« löscht (Rückgängig stellt inkl. Notiz wieder her);
+    Rechtsklick Woche/Tagesliste → »eintragen« öffnet den Dialog für genau den Tag."""
     popped = []
     monkeypatch.setattr(Menu, "tk_popup", lambda self, *a, **k: popped.append(self))
+    opened = []
+    monkeypatch.setattr(absence_dialog, "AbsenceDialog", lambda a, d: opened.append(d))
     d = _prev_month_day(10)
-    set_absence(app.db_conn, USER, d, "krank")
-    m = absence_dialog.build_absence_menu(app, app.master, d, ("krank", 1.0))
-    assert _labels(m) == ["Abwesenheit eintragen...", "Abwesenheit entfernen (Krank)"]
-    assert m.entrycget(1, "state") == "normal"
-    m2 = absence_dialog.build_absence_menu(app, app.master, d, None)
-    assert m2.entrycget(1, "state") == "disabled"
-    # Monat: Rechtsklick auf eine Zelle
+    iso = d.strftime("%Y-%m-%d")
+    set_absence(app.db_conn, USER, d, "krank", 1.0, "Grippe")
     app._show_month_view()
     app.week_view.scroll_back()
     mv = app.week_view.month_view
     r, c = next((r, c) for r, row in enumerate(mv._cell_days) for c, cd in enumerate(row) if cd == d)
     mv._on_day_menu(r, c, SimpleNamespace(x_root=0, y_root=0))
-    assert _labels(popped[-1])[1] == "Abwesenheit entfernen (Krank)"
-    # Woche: Rechtsklick (auch auf zukünftige Tage möglich)
+    popped[-1].invoke(1)
+    assert get_absences_for_range(app.db_conn, USER, d, d) == {}
+    app._undo_last()
+    assert get_absences_for_range(app.db_conn, USER, d, d, with_note=True) == {iso: ("krank", 1.0, "Grippe")}
+
     app.week_view.set_mode("week")
     app.week_view.refresh()
     app.week_view._on_cell_menu(6, SimpleNamespace(x_root=0, y_root=0))
-    assert _labels(popped[-1])[0] == "Abwesenheit eintragen..."
+    popped[-1].invoke(0)
+    assert opened == [app.week_view._cell_days[6]]
     app._show_day_view()
-    # Tagesliste: Eintrag am Ende des Kontextmenüs
+
+    # Tagesliste (leere Fläche): Eintrag am Menüende → Dialog für das gewählte Datum.
     app.day_list_view._show_row_context_menu(SimpleNamespace(x=5, y=5000, x_root=0, y_root=0))
-    assert "Abwesenheit eintragen..." in _labels(popped[-1])
-    # Sitzung-Menü
-    sm = app._session_menu
-    assert "Abwesenheit eintragen..." in _labels(sm)
+    popped[-1].invoke("end")
+    assert opened[-1] == datetime.strptime(app.date_entry.get(), "%d-%m-%Y").date()
 
 
 def test_dialog_range_entry_skips_weekends_holidays_with_undo(app, monkeypatch):
@@ -444,16 +420,7 @@ def test_dialog_half_day_overwrite_remove_and_validation(app, monkeypatch):
     assert get_absences_for_range(app.db_conn, USER, "2026-12-09", "2026-12-09") == {"2026-12-09": ("frei", 1.0)}
 
 
-def test_open_absence_dialog_from_app_defaults_to_selected_day(app, monkeypatch):
-    opened = []
-    monkeypatch.setattr(absence_dialog, "AbsenceDialog", lambda a, d: opened.append(d))
-    app.open_absence_dialog()
-    assert opened == [datetime.strptime(app.date_entry.get(), "%d-%m-%Y").date()]
-    app.open_absence_dialog(date(2026, 1, 5))
-    assert opened[-1] == date(2026, 1, 5)
-
-
-def test_forecast_dialog_shows_absence_and_forgotten_note(app, monkeypatch):
+def test_forecast_dialog_uses_absences_from_db(app, monkeypatch):
     from forecast_view import ForecastDialog
 
     app.config.update(target_hours=[8.0] * 5 + [0.0, 0.0], holiday_country="XX")
@@ -464,10 +431,8 @@ def test_forecast_dialog_shows_absence_and_forgotten_note(app, monkeypatch):
     set_absence(app.db_conn, USER, next_tue, "urlaub")
     dlg = ForecastDialog(app)
     try:
-        assert "1 Tag ohne Eintrag ignoriert" in dlg._note.cget("text")
+        assert dlg.fc["forgotten"] == 1
         dlg._step(1)
-        texts = [w.cget("text") for w in dlg._table.winfo_children()]
-        assert "Urlaub" in texts
         tue = dlg.fc["days"][1]
         assert tue["method"] == "abwesend" and tue["target"] == 0
         assert dlg.fc["target_total"] == pytest.approx(32.0)

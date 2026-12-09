@@ -15,62 +15,41 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import idle_monitor
 
 
-class _Completed:
-    """Minimale Nachbildung eines subprocess.CompletedProcess."""
-
-    def __init__(self, returncode, stdout):
-        self.returncode = returncode
-        self.stdout = stdout
+def _completed(returncode, stdout):
+    return lambda *a, **k: types.SimpleNamespace(returncode=returncode, stdout=stdout)
 
 
-# --- xprintidle-Fallback: Parsing der Millisekunden-Ausgabe ----------------
+def _raise_oserror(*a, **k):
+    raise OSError("exec fehlgeschlagen")
 
 
-def test_xprintidle_parses_millis_to_seconds(monkeypatch):
-    monkeypatch.setattr(idle_monitor, "_xprintidle_path", "/usr/bin/xprintidle")
-    monkeypatch.setattr(idle_monitor.subprocess, "run", lambda *a, **k: _Completed(0, "1500\n"))
-    assert idle_monitor._idle_seconds_xprintidle() == 1.5
+def _must_not_run(*a, **k):
+    raise AssertionError("subprocess.run darf ohne Binary nicht aufgerufen werden")
 
 
-def test_xprintidle_garbage_output_returns_none(monkeypatch):
-    monkeypatch.setattr(idle_monitor, "_xprintidle_path", "/usr/bin/xprintidle")
-    monkeypatch.setattr(idle_monitor.subprocess, "run", lambda *a, **k: _Completed(0, "kein-zahlwert\n"))
-    assert idle_monitor._idle_seconds_xprintidle() is None
+@pytest.mark.parametrize(
+    ("path", "run", "expected"),
+    [
+        ("/usr/bin/xprintidle", _completed(0, "1500\n"), 1.5),  # Millisekunden → Sekunden
+        ("/usr/bin/xprintidle", _completed(0, "kein-zahlwert\n"), None),
+        ("/usr/bin/xprintidle", _completed(1, ""), None),
+        ("/usr/bin/xprintidle", _raise_oserror, None),
+        (None, _must_not_run, None),
+    ],
+    ids=["ok", "garbage", "returncode", "oserror", "no_binary"],
+)
+def test_xprintidle_parsing_and_failures(monkeypatch, path, run, expected):
+    monkeypatch.setattr(idle_monitor, "_xprintidle_path", path)
+    monkeypatch.setattr(idle_monitor.subprocess, "run", run)
+    assert idle_monitor._idle_seconds_xprintidle() == expected
 
 
-def test_xprintidle_nonzero_returncode_returns_none(monkeypatch):
-    monkeypatch.setattr(idle_monitor, "_xprintidle_path", "/usr/bin/xprintidle")
-    monkeypatch.setattr(idle_monitor.subprocess, "run", lambda *a, **k: _Completed(1, ""))
-    assert idle_monitor._idle_seconds_xprintidle() is None
-
-
-def test_xprintidle_missing_binary_skips_subprocess(monkeypatch):
-    def _boom(*a, **k):
-        raise AssertionError("subprocess.run darf ohne Binary nicht aufgerufen werden")
-
-    monkeypatch.setattr(idle_monitor, "_xprintidle_path", None)
-    monkeypatch.setattr(idle_monitor.subprocess, "run", _boom)
-    assert idle_monitor._idle_seconds_xprintidle() is None
-
-
-def test_xprintidle_oserror_returns_none(monkeypatch):
-    def _raise(*a, **k):
-        raise OSError("exec fehlgeschlagen")
-
-    monkeypatch.setattr(idle_monitor, "_xprintidle_path", "/usr/bin/xprintidle")
-    monkeypatch.setattr(idle_monitor.subprocess, "run", _raise)
-    assert idle_monitor._idle_seconds_xprintidle() is None
-
-
-# --- Windows: GetTickCount-Überlauf (~49,7 Tage) ----------------------------
-
-
-def _fake_windll(last_input_tick, current_tick):
+def _fake_windll(last_input_tick, current_tick, api_ok=True):
     class _User32:
         @staticmethod
         def GetLastInputInfo(ref):
             ref._obj.dwTime = last_input_tick
-            return 1
+            return 1 if api_ok else 0
 
     class _Kernel32:
         @staticmethod
@@ -80,75 +59,47 @@ def _fake_windll(last_input_tick, current_tick):
     return types.SimpleNamespace(user32=_User32(), kernel32=_Kernel32())
 
 
-def test_windows_idle_normal_case(monkeypatch):
-    # Plattform mitfaken: _idle_seconds_windows guardet auf sys.platform.
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(ctypes, "windll", _fake_windll(1_000, 6_000), raising=False)
-    assert idle_monitor._idle_seconds_windows() == 5.0
-
-
-def test_windows_tick_wraparound_uses_modulo(monkeypatch):
-    # Nach dem 32-Bit-Überlauf liegt der aktuelle Tick UNTER dem letzten
-    # Input-Tick → Differenz modulo 2^32 ist die echte Idle-Zeit.
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(ctypes, "windll", _fake_windll(4_000_000_000, 100), raising=False)
-    assert idle_monitor._idle_seconds_windows() == pytest.approx((2**32 - 4_000_000_000 + 100) / 1000)
-
-
-def test_windows_signed_tick_after_24_days(monkeypatch):
-    # Regression: ohne restype lieferte ctypes GetTickCount als c_int — ab
-    # ~24,9 Tagen Uptime negativ, die Idle-Erkennung meldete dauerhaft 0.
-    monkeypatch.setattr(sys, "platform", "win32")
-    signed_tick = 2_147_488_648 - 2**32  # = vorzeichenbehaftete Sicht
-    monkeypatch.setattr(ctypes, "windll", _fake_windll(2_147_483_648, signed_tick), raising=False)
-    assert idle_monitor._idle_seconds_windows() == 5.0
+@pytest.mark.parametrize(
+    ("last_input", "current", "expected"),
+    [
+        (1_000, 6_000, 5.0),
+        # 32-Bit-Überlauf (~49,7 Tage): aktueller Tick UNTER dem letzten
+        # Input-Tick → Differenz modulo 2^32 ist die echte Idle-Zeit.
+        (4_000_000_000, 100, (2**32 - 4_000_000_000 + 100) / 1000),
+        # Regression: ohne restype lieferte ctypes GetTickCount als c_int — ab
+        # ~24,9 Tagen Uptime negativ, die Idle-Erkennung meldete dauerhaft 0.
+        (2_147_483_648, 2_147_488_648 - 2**32, 5.0),
+    ],
+    ids=["normal", "wraparound", "signed_tick_after_24_days"],
+)
+def test_windows_idle_seconds(monkeypatch, last_input, current, expected):
+    monkeypatch.setattr(sys, "platform", "win32")  # _idle_seconds_windows guardet auf sys.platform
+    monkeypatch.setattr(ctypes, "windll", _fake_windll(last_input, current), raising=False)
+    assert idle_monitor._idle_seconds_windows() == pytest.approx(expected)
 
 
 def test_windows_api_failure_returns_none(monkeypatch):
-    class _User32:
-        @staticmethod
-        def GetLastInputInfo(ref):
-            return 0  # API-Fehlschlag
-
-    windll = types.SimpleNamespace(user32=_User32(), kernel32=None)
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(ctypes, "windll", windll, raising=False)
+    monkeypatch.setattr(ctypes, "windll", _fake_windll(0, 0, api_ok=False), raising=False)
     assert idle_monitor._idle_seconds_windows() is None
 
 
-# --- Fallback-Kette in get_idle_seconds -------------------------------------
-
-
-def test_linux_prefers_x11(monkeypatch):
-    def _boom():
-        raise AssertionError("xprintidle darf nicht aufgerufen werden, wenn X11 liefert")
+def test_get_idle_seconds_backend_chain(monkeypatch):
+    """Linux: X11 vor xprintidle, sonst None; Windows → Windows-Backend; andere → None."""
+    monkeypatch.setattr(idle_monitor, "_idle_seconds_windows", lambda: 3.0)
+    x11 = {"v": 7.0}
+    xprint = {"v": 2.5}
+    monkeypatch.setattr(idle_monitor, "_idle_seconds_x11", lambda: x11["v"])
+    monkeypatch.setattr(idle_monitor, "_idle_seconds_xprintidle", lambda: xprint["v"])
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_x11", lambda: 7.0)
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_xprintidle", _boom)
     assert idle_monitor.get_idle_seconds() == 7.0
-
-
-def test_linux_falls_back_to_xprintidle(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_x11", lambda: None)
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_xprintidle", lambda: 2.5)
+    x11["v"] = None
     assert idle_monitor.get_idle_seconds() == 2.5
-
-
-def test_linux_all_backends_unavailable_returns_none(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_x11", lambda: None)
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_xprintidle", lambda: None)
+    xprint["v"] = None
     assert idle_monitor.get_idle_seconds() is None
 
-
-def test_windows_platform_routes_to_windows_backend(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(idle_monitor, "_idle_seconds_windows", lambda: 3.0)
     assert idle_monitor.get_idle_seconds() == 3.0
-
-
-def test_unknown_platform_returns_none(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     assert idle_monitor.get_idle_seconds() is None

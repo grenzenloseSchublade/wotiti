@@ -207,20 +207,24 @@ wotiti/
 │       └── wotiti_preview.png
 ├── data/                    # Laufzeitdaten (DBs, config.json, sounds, Log)
 ├── tests/
-│   ├── conftest.py             # Gemeinsame Test-Fixtures
-│   ├── test_app.py             # GUI-Tests
-│   ├── test_db_helper.py       # Datenbank-Tests
-│   ├── test_idle_monitor.py    # Idle-Erkennung
-│   ├── test_stats_calculations.py # Statistik-Funktionen
-│   ├── test_utils_workdays.py  # Arbeitstag-/Feiertagslogik
-│   ├── test_week_view.py       # Wochenansicht & Übertragen-Status
+│   ├── conftest.py             # Isoliert Config + DB je Test
+│   ├── test_app.py             # Hauptfenster: Sitzungen, Paarung, Editor, Notizen, Idle/Standby
+│   ├── test_db_helper.py       # Datenbank: Paarung, Dauern, Migration, Backup, Heartbeat
+│   ├── test_dst.py             # Zeitumstellung (Europe/Berlin)
 │   ├── test_entry_helpers.py   # Eingabe-Parser, Umbenennen, Undo
-│   ├── test_transfer_ai_reminders.py # Übertragen, KI, Erinnerungen, Einstellungen
-│   ├── test_ai_providers.py    # KI-Anbieter, Migration, Requests
-│   ├── test_forecast.py        # Wochenprognose
+│   ├── test_utils.py           # Config, Arbeitstage/Feiertage, Notizen, ArbZG
+│   ├── test_week_view.py       # Wochenansicht
 │   ├── test_month_view.py      # Monatsübersicht, Gleitzeit, Timer-Kachel
 │   ├── test_absences.py        # Abwesenheiten
-│   └── test_dst.py             # Zeitumstellung (Europe/Berlin)
+│   ├── test_transfer.py        # Übertragen-Ansicht, Rundung, KI-Übernahme
+│   ├── test_ai.py              # KI-Anbindung: Schlüssel, HTTPS, Anbieter, Requests
+│   ├── test_forecast.py        # Wochenprognose
+│   ├── test_reminders.py       # Erinnerungen (kein Timer, Übertragen, fehlende Tage)
+│   ├── test_settings.py        # Einstellungen, Projektwahl
+│   ├── test_idle_monitor.py    # Idle-Erkennung
+│   ├── test_single_instance.py # Einzelinstanz-Sperre
+│   ├── test_stats_calculations.py # Statistik-Funktionen
+│   └── test_dashboard.py       # Dashboard-Start und Cache
 ├── build.sh                # Linux Build-Skript
 ├── build_windows.ps1       # Windows Build-Skript
 ├── wotiti.spec             # PyInstaller-Spezifikation (von den Build-Skripten genutzt)

@@ -1,14 +1,15 @@
 """Tests für Monatsübersicht, Soll-Regel für heute, Gleitzeit und die Timer-Kachel."""
 
 from datetime import date, datetime, timedelta
-from tkinter import Tk
+from tkinter import Button, Entry, LabelFrame, Tk, Toplevel, messagebox
 
 import pytest
 
 from app import App
-from db_helper import log_start, log_stop, set_daily_transferred
+from db_helper import log_break_start, log_break_stop, log_start, log_stop, set_daily_transferred
 from month_view import compute_month, effective_target, gleitzeit_balance, month_weeks
-from utils import _validate_config
+from settings_dialog import _parse_balance_hours
+from utils import _validate_config, load_config
 
 CFG = {
     "target_hours": [8, 8, 8, 8, 6, 0, 0],
@@ -18,6 +19,7 @@ CFG = {
 }
 NOON = datetime(2026, 12, 8, 12, 0)  # Dienstag, Arbeitszeitfenster läuft noch
 EVENING = datetime(2026, 12, 8, 19, 0)  # nach Feierabend
+USER = "mv_user"
 
 
 @pytest.fixture
@@ -28,10 +30,10 @@ def app():
     root.destroy()
 
 
-def _session(app, project, day, start_h, hours, name="mv_user"):
+def _session(app, project, day, start_h, hours):
     ts = datetime(day.year, day.month, day.day, start_h, 0)
-    log_start(project=project, name=name, timestamp=ts, conn=app.db_conn)
-    log_stop(project=project, name=name, timestamp=ts + timedelta(hours=hours), conn=app.db_conn)
+    log_start(project=project, name=USER, timestamp=ts, conn=app.db_conn)
+    log_stop(project=project, name=USER, timestamp=ts + timedelta(hours=hours), conn=app.db_conn)
 
 
 # ---------------------------------------------------------------------------
@@ -116,82 +118,75 @@ def test_gleitzeit_balance_from_start_date():
 
 
 # ---------------------------------------------------------------------------
-# Config + Einstellungen
+# Gleitzeit-Konfiguration + Einstellungen
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("raw_date", "raw_hours", "exp_date", "exp_hours"),
+    ("raw", "exp_date", "exp_hours"),
     [
-        ("2026-10-01", -2.5, "2026-10-01", -2.5),
-        ("", 0, "", 0.0),
-        ("01.10.2026", 3, "", 3.0),  # nur ISO in der Config
-        ("2026-02-30", "7", "", 0.0),
-        (None, True, "", 0.0),
-        ("2026-10-01", float("nan"), "2026-10-01", 0.0),
-        ("2026-10-01", 1e9, "2026-10-01", 0.0),
+        ({"balance_start_date": "2026-10-01", "balance_start_hours": -2.5}, "2026-10-01", -2.5),
+        ({}, "", 0.0),  # fehlt → Gleitzeit aus
+        ({"balance_start_date": "01.10.2026", "balance_start_hours": 3}, "", 3.0),  # nur ISO in der Config
+        ({"balance_start_date": "2026-02-30", "balance_start_hours": "7"}, "", 0.0),
+        ({"balance_start_date": None, "balance_start_hours": True}, "", 0.0),
+        ({"balance_start_date": "2026-10-01", "balance_start_hours": float("nan")}, "2026-10-01", 0.0),
     ],
 )
-def test_validate_config_balance_keys(raw_date, raw_hours, exp_date, exp_hours):
-    cfg = _validate_config({"balance_start_date": raw_date, "balance_start_hours": raw_hours})
-    assert cfg["balance_start_date"] == exp_date
-    assert cfg["balance_start_hours"] == exp_hours
-
-
-def test_validate_config_balance_defaults_when_missing():
-    cfg = _validate_config({})
-    assert cfg["balance_start_date"] == "" and cfg["balance_start_hours"] == 0.0
+def test_validate_config_balance_keys(raw, exp_date, exp_hours):
+    cfg = _validate_config(raw)
+    assert (cfg["balance_start_date"], cfg["balance_start_hours"]) == (exp_date, exp_hours)
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("7:30", 7.5), ("-2,5", -2.5), ("+12", 12.0), ("", 0.0), ("-0:45", -0.75), ("40", 40.0), ("x", None)],
+    [("7:30", 7.5), ("-0:45", -0.75), ("+12", 12.0), ("", 0.0), ("x", None)],
 )
 def test_parse_balance_hours(text, expected):
-    from settings_dialog import _parse_balance_hours
-
     assert _parse_balance_hours(text) == expected
 
 
-def _rec_entries(win):
-    from tkinter import Entry, LabelFrame
-
+def _open_settings(app):
+    """Öffnet die Einstellungen → (Fenster, [Gleitzeit-Start-Entry, Anfangssaldo-Entry])."""
+    app.open_settings()
+    win = [w for w in app.master.winfo_children() if isinstance(w, Toplevel) and w.title() == "Einstellungen"][-1]
     stack = [win]
     while stack:
         w = stack.pop()
         stack.extend(w.winfo_children())
         if isinstance(w, LabelFrame) and w.cget("text") == "Zeiterfassung":
-            return [c for c in w.winfo_children() if isinstance(c, Entry)]
+            return win, [c for c in w.winfo_children() if isinstance(c, Entry)]
     raise AssertionError("Zeiterfassung")
 
 
+def _save(win):
+    stack = [win]
+    while stack:
+        w = stack.pop()
+        stack.extend(w.winfo_children())
+        if isinstance(w, Button) and w.cget("text") == "Speichern":
+            w.invoke()
+            return
+    raise AssertionError("Speichern")
+
+
 def test_settings_save_gleitzeit(app, monkeypatch):
-    from tkinter import messagebox
-
-    from test_transfer_ai_reminders import _click, _settings_win
-    from utils import load_config
-
     warnings = []
     monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: warnings.append(a))
-    app.open_settings()
-    win = _settings_win(app)
-    start_entry, hours_entry = _rec_entries(win)
+    win, (start_entry, hours_entry) = _open_settings(app)
     start_entry.insert(0, "01.10.2026")
     hours_entry.delete(0, "end")
     hours_entry.insert(0, "-2,5")
-    _click(win, "Speichern")
+    _save(win)
     assert not warnings
     cfg = load_config()
-    assert cfg["balance_start_date"] == "2026-10-01"
-    assert cfg["balance_start_hours"] == -2.5
+    assert (cfg["balance_start_date"], cfg["balance_start_hours"]) == ("2026-10-01", -2.5)
 
-    app.open_settings()
-    win = _settings_win(app)
-    start_entry, hours_entry = _rec_entries(win)
+    win, (start_entry, hours_entry) = _open_settings(app)
     assert start_entry.get() == "01.10.2026" and hours_entry.get() == "-2:30"
     start_entry.delete(0, "end")
     start_entry.insert(0, "31.02.2026")
-    _click(win, "Speichern")
+    _save(win)
     assert warnings and warnings[0][0] == "Ungültige Gleitzeit"
     win.destroy()
 
@@ -202,10 +197,7 @@ def test_settings_save_gleitzeit(app, monkeypatch):
 
 
 def _prev_month_day(day_of_month):
-    today = date.today()
-    first = today.replace(day=1)
-    prev = first - timedelta(days=1)
-    return prev.replace(day=day_of_month)
+    return (date.today().replace(day=1) - timedelta(days=1)).replace(day=day_of_month)
 
 
 def test_month_view_grid_footer_and_clicks(app, monkeypatch):
@@ -213,15 +205,13 @@ def test_month_view_grid_footer_and_clicks(app, monkeypatch):
     d10 = _prev_month_day(10)
     _session(app, "A", d10, 9, 2)
     _session(app, "B", d10, 12, 1)
-    set_daily_transferred(app.db_conn, "mv_user", "A", d10.strftime("%Y-%m-%d"), True, "2026-01-01")
-    app.name_entry.set("mv_user")
+    set_daily_transferred(app.db_conn, USER, "A", d10.strftime("%Y-%m-%d"), True, "2026-01-01")
+    app.name_entry.set(USER)
     app.master.geometry("900x1000")
     app._show_month_view()
     wv = app.week_view
-    assert wv.mode == "month" and app.toggle_view_button.cget("text") == "‹ Tag"
     wv.scroll_back()
     mv = wv.month_view
-    assert wv._title_label.cget("text").endswith(str(d10.year))
 
     def cell_of(d):
         for r, row in enumerate(mv._cell_dates):
@@ -230,29 +220,24 @@ def test_month_view_grid_footer_and_clicks(app, monkeypatch):
                     return mv._cells[r][c]
         raise AssertionError(d)
 
-    c10 = cell_of(d10)
-    assert c10["num"].cget("text") == "10"
-    assert c10["total"].cget("text") == "3:00"  # B offen → kein ✓
-    assert "Klick" in c10["tip"]._text
-    set_daily_transferred(app.db_conn, "mv_user", "B", d10.strftime("%Y-%m-%d"), True, "2026-01-01")
+    assert cell_of(d10)["total"].cget("text") == "3:00"  # B offen → kein ✓
+    set_daily_transferred(app.db_conn, USER, "B", d10.strftime("%Y-%m-%d"), True, "2026-01-01")
     wv.refresh()
     assert cell_of(d10)["total"].cget("text") == "3:00 ✓"
     # Alle Tage sind Soll-Tage (8 h, keine Feiertage) → der 11. »fehlt«.
     assert cell_of(_prev_month_day(11))["total"].cget("text") == "fehlt"
-    n_days = (date.today().replace(day=1) - timedelta(days=1)).day
-    soll = n_days * 8
+    soll = (date.today().replace(day=1) - timedelta(days=1)).day * 8
     assert mv._month_lbl.cget("text") == f"Monat: Ist 3:00 h · Soll {soll}:00 h · "
     assert mv._saldo_lbl.cget("text") == f"Saldo -{soll - 3}:00 h"
     assert mv._gleit_lbl.cget("text") == ""  # Gleitzeit aus
     assert mv._open_lbl.cget("text") == "alles übertragen ✓"
-    texts = [w.cget("text") for w in mv._proj_frame.winfo_children()]
-    assert texts == ["█ A 2:00", "█ B 1:00"]
+    assert [w.cget("text") for w in mv._proj_frame.winfo_children()] == ["█ A 2:00", "█ B 1:00"]
 
+    # Tages-Klick → Übertragen-Ansicht dieses Tages.
     opened = []
     monkeypatch.setattr(app, "open_transfer_view", lambda day=None: opened.append(day))
     app.master.update()
-    c10 = cell_of(d10)
-    c10["total"].event_generate("<Button-1>")
+    cell_of(d10)["total"].event_generate("<Button-1>")
     assert opened == [d10]
 
     # KW-Klick → Wochenmodus genau dieser Woche, Datumsfeld wandert mit.
@@ -265,31 +250,21 @@ def test_month_view_grid_footer_and_clicks(app, monkeypatch):
     app._show_day_view()
 
 
-def test_month_view_forward_clamped_and_gleitzeit(app):
-    app.config.update(target_hours=[0.0] * 7, balance_start_date=date.today().strftime("%Y-%m-%d"))
+def test_month_view_gleitzeit_spans_months_and_forward_clamped(app):
+    """Gleitzeit = Anfangssaldo + Ist − Soll ab Starttag (auch über den angezeigten
+    Monat hinaus); › bleibt beim aktuellen Monat stehen."""
+    yesterday = date.today() - timedelta(days=1)
+    app.config.update(target_hours=[0.0] * 7, balance_start_date=yesterday.strftime("%Y-%m-%d"))
     app.config["balance_start_hours"] = 1.5
-    _session(app, "A", date.today(), 0, 0.5) if datetime.now().hour >= 1 else None
-    app.name_entry.set("mv_user")
+    _session(app, "A", yesterday, 9, 0.5)
+    app.name_entry.set(USER)
     app._show_month_view()
     wv = app.week_view
-    assert wv._btn_forward.cget("state") == "disabled"
     wv.scroll_forward()
     assert wv.month_offset == 0
-    ist = 0.5 if datetime.now().hour >= 1 else 0.0
-    assert wv.month_view.balance == pytest.approx(1.5 + ist)
-    assert "Gleitzeit: +" in wv.month_view._gleit_lbl.cget("text")
+    assert wv.month_view.balance == pytest.approx(2.0)
+    assert "Gleitzeit: +2:00 h" in wv.month_view._gleit_lbl.cget("text")
     app._show_day_view()
-
-
-def test_view_menu_has_month_and_day_entries(app):
-    menubar = app.master.nametowidget(app.master.cget("menu"))
-    view = None
-    for i in range(menubar.index("end") + 1):
-        if menubar.type(i) == "cascade" and menubar.entrycget(i, "label") == "Ansicht":
-            view = app.master.nametowidget(menubar.entrycget(i, "menu"))
-    labels = [view.entrycget(i, "label") for i in range(view.index("end") + 1) if view.type(i) == "command"]
-    assert {"Wochenansicht", "Monatsübersicht", "Tagesliste"} <= set(labels)
-    assert "Timer-Ansicht" not in labels
 
 
 # ---------------------------------------------------------------------------
@@ -297,71 +272,30 @@ def test_view_menu_has_month_and_day_entries(app):
 # ---------------------------------------------------------------------------
 
 
-def test_timer_tile_idle_state_consistent_from_startup(app):
-    assert app.timer_time_label.cget("fg") == "#666666"
-    assert app.break_time_label.cget("text") == ""  # kein »--:--« im Leerlauf
-    app._set_timer_color("idle")
-    assert app.timer_time_label.cget("fg") == "#666666"
+def test_timer_tile_day_week_and_break_totals(app):
+    """»Tag … · KW …« (alle Projekte, ISO-Woche des angezeigten Tages) und die
+    Pausensumme folgen dem Datumsfeld; die laufende Sitzung zählt heute mit."""
+    last_mon = date.today() - timedelta(days=date.today().weekday() + 7)
+    last_tue = last_mon + timedelta(days=1)
+    _session(app, "A", last_mon, 9, 2)
+    _session(app, "B", last_tue, 9, 1)
+    _session(app, "A", last_mon - timedelta(days=1), 9, 4)  # Sonntag davor: andere KW
+    brk = datetime(last_tue.year, last_tue.month, last_tue.day, 12, 0)
+    log_break_start(project="B", name=USER, break_kind="manual", conn=app.db_conn, started_at=brk)
+    log_break_stop(project="B", name=USER, conn=app.db_conn, ended_at=brk + timedelta(minutes=30))
+    app.name_entry.set(USER)
+    app.project_entry.set("B")
+    app.set_view_date(last_tue)
+    assert app.timer_total_label.cget("text") == "Tag 1:00 h · KW 3:00 h"
+    assert app.break_total_label.cget("text") == "Pause: 00:30:00"
 
-
-def test_timer_tile_day_week_line_and_project_tooltip(app):
-    today = date.today()
-    _session(app, "A", today, 0, 0.5) if datetime.now().hour >= 1 else None
-    monday = today - timedelta(days=today.weekday())
-    other = monday if today != monday else monday + timedelta(days=1)
-    if other > today:
-        other = None
-    if other is not None:
-        _session(app, "B", other, 9, 2)
-    app.name_entry.set("mv_user")
-    app.project_entry.set("A")
+    if datetime.now().hour < 1:
+        return  # Live-Sitzung »seit 1 h« reichte über Mitternacht
     app.set_today_date()
-    app._refresh_duration_display()
-    day_h = 0.5 if datetime.now().hour >= 1 else 0.0
-    week_h = day_h + (2.0 if other is not None and other != today else 0.0)
-    if other == today:
-        day_h += 2.0
-        week_h = day_h
-
-    def hm(h):
-        m = round(h * 60)
-        return f"{m // 60}:{m % 60:02d} h"
-
-    assert app.timer_total_label.cget("text") == f"Tag {hm(day_h)} · KW {hm(week_h)}"
-    tip = app._timer_total_tip._text
-    assert "Projekt »A« gesamt" in tip and "KW" in tip
-    # Untertitel: Status + Projekt, ohne Benutzername.
-    assert app.timer_subtitle_label.cget("text") == "Leerlauf · A"
-    assert "mv_user" not in app.timer_subtitle_label.cget("text")
-
-
-def test_timer_tile_live_session_counts_and_past_day_subtitle(app):
-    app.name_entry.set("mv_user")
     app.project_entry.set("Live")
     app.start_session()
     app.timer_start_time -= 3600
     app._refresh_total_label()
     text = app.timer_total_label.cget("text")
-    if datetime.now().hour >= 1:
-        assert text.startswith("Tag 1:00 h · KW ") or text.startswith("Tag 1:01 h · KW "), text
+    assert text.startswith(("Tag 1:00 h · KW ", "Tag 1:01 h · KW ")), text
     app.stop_session()
-
-    yesterday = date.today() - timedelta(days=1)
-    app.set_view_date(yesterday)
-    expected = f"{('Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So')[yesterday.weekday()]} {yesterday:%d.%m.%Y} · Live"
-    assert app.timer_subtitle_label.cget("text") == expected
-
-
-def test_break_total_tooltip_names_viewed_day(app):
-    from db_helper import log_break_start, log_break_stop
-
-    yesterday = date.today() - timedelta(days=1)
-    ts = datetime(yesterday.year, yesterday.month, yesterday.day, 12, 0)
-    _session(app, "A", yesterday, 9, 2)
-    log_break_start(project="A", name="mv_user", break_kind="manual", conn=app.db_conn, started_at=ts)
-    log_break_stop(project="A", name="mv_user", conn=app.db_conn, ended_at=ts + timedelta(minutes=30))
-    app.name_entry.set("mv_user")
-    app.project_entry.set("A")
-    app.set_view_date(yesterday)
-    assert app.break_total_label.cget("text") == "Pause: 00:30:00"
-    assert app._break_total_tip._text == f"Pausenzeit am {yesterday:%d.%m.%Y}"

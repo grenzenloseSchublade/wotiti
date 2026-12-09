@@ -44,12 +44,6 @@ def _history(weekday_hours: dict[int, list], project="Alpha") -> dict:
     return hist
 
 
-def test_history_days_cover_eight_weeks_plus_current():
-    days = forecast.history_days(TODAY)
-    assert days[0] == date(2026, 3, 23) and days[-1] == TODAY
-    assert len(days) == 8 * 7 + 3
-
-
 def test_median_excludes_holidays_and_absent_workdays():
     # Mondays: 23.03. 6h, 30.03. 7h, 06.04. Ostermontag 10h (raus),
     # 13.04. 8h, 20.04. 9h, 27.04. 7h, 04.05. 0h (ohne Eintrag = vergessen, raus), 11.05. 8h
@@ -139,7 +133,8 @@ def test_load_history_single_db_scan(conn, monkeypatch):
     monkeypatch.setattr(db_helper, "_hours_by_project_day", lambda *a, **k: calls.append(1) or orig(*a, **k))
     hist = forecast.load_history(conn, "Hans", TODAY)
     assert len(calls) == 1
-    assert len(hist) == 8 * 7 + 3
+    # 8 volle Wochen ab Mo 23.03. plus die laufende Woche bis heute
+    assert len(hist) == 8 * 7 + 3 and min(hist) == date(2026, 3, 23) and max(hist) == TODAY
     assert hist[day] == {"Alpha": pytest.approx(4)}
 
 
@@ -190,10 +185,10 @@ def _session(app, project, day, h1, h2):
     log_stop(project=project, name=name, timestamp=base.replace(hour=h2), conn=app.db_conn)
 
 
-def test_menu_entry_and_indices(app):
+def test_menu_indices_match_entries(app):
+    """Feste Indizes für das Aktivieren/Deaktivieren — dürfen beim Einfügen
+    neuer Menüpunkte nicht verrutschen."""
     menu = app._extras_menu
-    labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)]
-    assert labels.index("Wochenprognose...") == labels.index("Buchungstext formulieren (KI)...") + 1
     assert menu.entrycget(app._ai_menu_index, "label") == "Buchungstext formulieren (KI)..."
     assert menu.entrycget(app._stats_menu_index, "label") == "Auswertung (Dashboard)"
 

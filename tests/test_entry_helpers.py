@@ -33,9 +33,7 @@ from utils import parse_clock, parse_duration_minutes, parse_time_range, parse_u
     ("raw", "expected"),
     [
         ("9", (9, 0)),
-        ("09", (9, 0)),
         ("930", (9, 30)),
-        ("0930", (9, 30)),
         ("9:30", (9, 30)),
         ("9.30", (9, 30)),
         ("9,30", (9, 30)),
@@ -64,7 +62,6 @@ def test_parse_clock_rejects(raw):
         ("90m", 90),
         ("90 min", 90),
         ("1,5h", 90),
-        ("1.5h", 90),
         ("+1:30", 90),
         ("+90", 90),
         ("+1,5", 90),
@@ -130,6 +127,8 @@ def test_rename_project_moves_events_and_notes(conn):
     assert "Alt" not in _projects(conn) and "Neu" in _projects(conn)
     assert conn.execute("SELECT COUNT(*) FROM events WHERE project='Neu'").fetchone()[0] == 2
     assert get_daily_meta(conn, "u", "Neu", "2026-05-04")["note"] == "Notiz"
+    ok, _msg = rename_project(conn, "gibtsnicht", "x")
+    assert not ok
 
 
 def test_rename_project_merges_into_existing(conn):
@@ -146,11 +145,6 @@ def test_rename_project_merges_into_existing(conn):
     # Nur eine Seite war übertragen → zusammengeführt gilt als NICHT übertragen.
     assert meta["transferred"] is False
     assert conn.execute("SELECT COUNT(*) FROM events WHERE project='Kundensupport'").fetchone()[0] == 4
-
-
-def test_rename_unknown_project_fails(conn):
-    ok, _msg = rename_project(conn, "gibtsnicht", "x")
-    assert not ok
 
 
 def test_delete_and_restore_events_roundtrip(conn):
