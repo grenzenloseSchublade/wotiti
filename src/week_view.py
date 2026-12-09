@@ -790,9 +790,9 @@ class WeekView:
             tip = _ToolTip(
                 saldo,
                 "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0,\n"
-                "Urlaub/Krank abgezogen). Heute zählt erst nach Ende des\n"
-                "Arbeitszeitfensters oder sobald\n"
-                "das Tagessoll erreicht ist. Ist inkl. laufender Sitzung.",
+                "Urlaub/Krank abgezogen). Heute geht erst nach Ende des\n"
+                "Arbeitszeitfensters oder bei erreichtem Tagessoll\n"
+                "in den Saldo ein. Ist inkl. laufender Sitzung.",
             )
             attach_tip(soll_lbl, tip)
         if total > 0 or soll > 0:

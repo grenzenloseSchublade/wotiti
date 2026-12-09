@@ -92,9 +92,11 @@ def effective_target(d: date, ist: float, cfg: dict, now: datetime, absence=None
     ``absence``: ``(kind, fraction[, note])`` oder None — Urlaub/Krank senken
     das Soll (siehe :func:`utils.effective_day_target`).
 
-    Heute zählt erst, wenn das Arbeitszeitfenster (``remind_window``-Ende,
-    Default 18:00) vorbei ist oder das Ist das Tagessoll bereits erreicht —
-    sonst stünde der Saldo den ganzen Tag über künstlich im Minus.
+    Heute zählt das volle Soll erst, wenn das Arbeitszeitfenster
+    (``remind_window``-Ende, Default 18:00) vorbei ist oder das Ist das
+    Tagessoll erreicht. Vorher zählt als Soll genau das bisherige Ist: der Tag
+    trägt dann 0 zum Saldo bei — weder künstlich im Minus (volles Soll) noch
+    im Plus (Ist ohne Soll).
     """
     today = now.date()
     if d > today:
@@ -104,7 +106,7 @@ def effective_target(d: date, ist: float, cfg: dict, now: datetime, absence=None
         return target
     if ist >= target or day_end_reached(cfg, now):
         return target
-    return 0.0
+    return max(ist, 0.0)
 
 
 def month_weeks(year: int, month: int) -> list[list[date]]:
@@ -646,7 +648,7 @@ class MonthView:
             self._saldo_lbl.config(text=f"Saldo {fmt_signed_hm(saldo)}", fg=GREEN if round(saldo * 60) >= 0 else RED)
             self._month_tip.set_text(
                 "Soll bis heute laut Einstellungen › Erfassung (Feiertage = 0, Urlaub/Krank abgezogen).\n"
-                "Heute zählt erst nach Ende des Arbeitszeitfensters oder sobald das Tagessoll erreicht ist.\n"
+                "Heute geht erst nach Ende des Arbeitszeitfensters oder bei erreichtem Tagessoll in den Saldo ein.\n"
                 "Saldo je Tag gerechnet; Ist inkl. laufender Sitzung."
             )
         if self.balance is not None and bal_start is not None:

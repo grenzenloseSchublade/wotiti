@@ -41,14 +41,14 @@ def _session(app, project, day, start_h, hours, name="mv_user"):
 
 def test_effective_target_counts_today_only_after_day_end_or_when_reached():
     today = NOON.date()
-    assert effective_target(today, 3.0, CFG, NOON) == 0.0  # mitten am Tag: noch nicht fällig
+    assert effective_target(today, 3.0, CFG, NOON) == 3.0  # mitten am Tag: Soll = Ist → Saldo-Beitrag 0
     assert effective_target(today, 8.0, CFG, NOON) == 8.0  # Soll erreicht → zählt
     assert effective_target(today, 3.0, CFG, EVENING) == 8.0  # nach 18:00 → zählt
     assert effective_target(today - timedelta(days=1), 0.0, CFG, NOON) == 8.0  # Vergangenheit
     assert effective_target(today + timedelta(days=1), 0.0, CFG, NOON) == 0.0  # Zukunft
     # Unlesbares Fenster → Default-Feierabend 18:00
     cfg = {**CFG, "remind_window": "kaputt"}
-    assert effective_target(today, 3.0, cfg, datetime(2026, 12, 8, 17, 59)) == 0.0
+    assert effective_target(today, 3.0, cfg, datetime(2026, 12, 8, 17, 59)) == 3.0
     assert effective_target(today, 3.0, cfg, datetime(2026, 12, 8, 18, 0)) == 8.0
 
 
@@ -88,16 +88,16 @@ def test_compute_month_numbers_missing_days_and_transferred():
     assert days[date(2026, 12, 8)]["missing"] is False  # heute nie »fehlt«
     assert days[date(2026, 12, 9)]["future"] is True
     assert days[date(2026, 11, 30)]["in_month"] is False
-    # Ist 9,5+8,5+4+3 = 25; Soll 8+8+8+6 + 8 (Mo) + 0 (heute, mittags) = 38
+    # Ist 9,5+8,5+4+3 = 25; Soll 8+8+8+6 + 8 (Mo) + 3 (heute mittags = Ist) = 41
     assert stats["ist"] == pytest.approx(25.0)
-    assert stats["soll"] == pytest.approx(38.0)
-    assert stats["saldo"] == pytest.approx(-13.0)
+    assert stats["soll"] == pytest.approx(41.0)
+    assert stats["saldo"] == pytest.approx(-16.0)
     assert stats["projects"] == {"A": pytest.approx(24.5), "B": pytest.approx(0.5)}
     assert stats["open"] == 3  # B 03.12., A 07.12., A 08.12.
     kw49, kw50, *rest = stats["weeks"]
     # KW 49 nur mit den Dezember-Tagen: kein Übertrag aus dem 30.11.
     assert (kw49["kw"], kw49["ist"], kw49["soll"], kw49["saldo"]) == (49, 18.0, 30.0, -12.0)
-    assert (kw50["ist"], kw50["soll"], kw50["saldo"]) == (7.0, 8.0, -1.0)
+    assert (kw50["ist"], kw50["soll"], kw50["saldo"]) == (7.0, 11.0, -4.0)
     assert all(w["saldo"] is None for w in rest)  # nur Zukunft
 
     evening = compute_month(2026, 12, hours, meta, CFG, EVENING)
@@ -107,12 +107,12 @@ def test_compute_month_numbers_missing_days_and_transferred():
 
 def test_gleitzeit_balance_from_start_date():
     hours, _meta = _month_fixture()
-    # 2,5 h Anfangssaldo + (25 − 38) im Dezember bis heute (mittags)
-    assert gleitzeit_balance(hours, date(2026, 12, 1), 2.5, CFG, NOON) == pytest.approx(-10.5)
+    # 2,5 h Anfangssaldo + (25 − 41) im Dezember bis heute (mittags, heute neutral)
+    assert gleitzeit_balance(hours, date(2026, 12, 1), 2.5, CFG, NOON) == pytest.approx(-13.5)
     # Start am 30.11. (Mo, Soll 8, Ist 5): −3 zusätzlich
-    assert gleitzeit_balance(hours, date(2026, 11, 30), 2.5, CFG, NOON) == pytest.approx(-13.5)
-    # Start heute: nur der heutige Tag (mittags noch kein Soll)
-    assert gleitzeit_balance(hours, date(2026, 12, 8), -1.0, CFG, NOON) == pytest.approx(2.0)
+    assert gleitzeit_balance(hours, date(2026, 11, 30), 2.5, CFG, NOON) == pytest.approx(-16.5)
+    # Start heute: mittags trägt der heutige Tag 0 bei → nur Anfangssaldo
+    assert gleitzeit_balance(hours, date(2026, 12, 8), -1.0, CFG, NOON) == pytest.approx(-1.0)
 
 
 # ---------------------------------------------------------------------------
