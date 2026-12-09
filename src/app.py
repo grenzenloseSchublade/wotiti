@@ -300,7 +300,7 @@ class App:
         self._cached_sound_player = ""
 
         # Auto-Stop bei systemweiter Inaktivität (0 = deaktiviert).
-        self.idle_timeout_minutes = int(self.config.get("idle_timeout_minutes", 120))
+        self.idle_timeout_minutes = int(self.config.get("idle_timeout_minutes", 60))
         self._idle_check_counter = 0
 
         master.title(WINDOW_TITLE_IDLE)
