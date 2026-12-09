@@ -168,6 +168,8 @@ DEFAULT_CONFIG = {
     "remind_no_timer": True,
     "remind_window": "08:00-18:00",
     "remind_transfer": True,
+    # Einmal täglich: vergangene Arbeitstage ohne Eintrag und ohne Abwesenheit melden.
+    "remind_missing": True,
     # Passive Arbeitszeitgesetz-Hinweise in der Tagesliste.
     "arbzg_hints": True,
     "arbzg_max_daily_hours": 10,
@@ -387,6 +389,7 @@ def _validate_config(cfg: dict) -> dict:
         "entry_list_chronological",
         "remind_no_timer",
         "remind_transfer",
+        "remind_missing",
         "arbzg_hints",
         "ai_enabled",
     ):

@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from shutil import which
 from tkinter import (
     END,
@@ -66,6 +66,7 @@ from db_helper import (
     get_all_users,
     get_daily_meta,
     get_daily_meta_for_range,
+    get_first_event_date,
     get_last_stop_on_day,
     get_latest_open_start,
     get_open_break,
@@ -88,6 +89,7 @@ from db_helper import (
     write_heartbeat,
 )
 from idle_monitor import get_idle_seconds
+from month_view import missing_workdays
 from settings_dialog import SettingsDialog
 from transfer_view import AiTextDialog, TransferDialog, transfer_rows
 from ui_widgets import (  # noqa: F401  (Re-Export für bestehende Importe)
@@ -221,6 +223,9 @@ class App:
         self._timer_seen_running_ts = time.time()
         self._last_no_timer_reminder = 0.0
         self._transfer_reminded_on = None
+        self._missing_reminded_on = None
+        # Optionale Aktion zum Statusleisten-Hinweis: (Linktext, Callable).
+        self._status_action = None
         self._transfer_dialog = None
         self._status_info_after_id = None
         self._drag_data = {"x": 0, "y": 0}
@@ -796,7 +801,7 @@ class App:
             cursor="hand2",
         )
         self._status_undo_link.pack(side="left")
-        self._status_undo_link.bind("<Button-1>", lambda _e: self._undo_last())
+        self._status_undo_link.bind("<Button-1>", lambda _e: self._on_status_link())
 
         # =====================================================
         # Grid weights
@@ -1150,11 +1155,15 @@ class App:
         with contextlib.suppress(Exception):
             self._extras_menu.entryconfig(self._ai_menu_index, state=state)
 
-    def _notify(self, message: str, ms: int = 60000) -> None:
+    def _notify(self, message: str, ms: int = 60000, action=None) -> None:
         """Hinweis in Konsole + Statusleiste, ohne ein offenes Rückgängig zu verdrängen;
-        blinkt zusätzlich in der Taskleiste (Windows), falls das Fenster im Hintergrund ist."""
+        blinkt zusätzlich in der Taskleiste (Windows), falls das Fenster im Hintergrund ist.
+
+        ``action``: optional ``(Linktext, Callable)`` — erscheint als Link hinter
+        dem Hinweis (z. B. »Ansehen«).
+        """
         if self._undo_action is None:
-            self._flash_status(message, ms=ms)
+            self._flash_status(message, ms=ms, action=action)
         else:
             self.write(message)
         if sys.platform.startswith("win"):
@@ -1192,6 +1201,7 @@ class App:
         try:
             self._remind_no_timer()
             self._remind_transfer()
+            self._remind_missing_days()
         except Exception:  # noqa: BLE001 — Erinnerungen dürfen den Tick nie reißen
             logger.exception("Erinnerungs-Prüfung fehlgeschlagen")
 
@@ -1266,6 +1276,82 @@ class App:
             scope = "diese Woche" if n_days > 1 else "heute"
             noun = "Eintrag" if len(open_items) == 1 else "Einträge"
             self._notify(f"{len(open_items)} {noun} {scope} noch nicht übertragen — Strg+U öffnet die Übersicht.")
+
+    def _remind_missing_days(self) -> None:
+        """Einmal täglich: vergangene Arbeitstage ohne Eintrag und ohne Abwesenheit.
+
+        Ein Arbeitstag mit 0 h gilt als vergessen (Abwesenheiten werden
+        ausdrücklich eingetragen). Geprüft werden die laufende und die vorige
+        ISO-Woche bis gestern — so fällt montags auch der vergessene Freitag
+        auf. Liegt der Tag mitten in der Woche (davor UND danach gearbeitet),
+        ist »vergessen« fast sicher; das sagt die Meldung dann auch so.
+        """
+        cfg = self.config
+        name = self._get_name_silent()
+        if not cfg.get("remind_missing", True) or not self.db_conn or not name:
+            return
+        today = date.today()
+        # Pro Tag, Benutzer und Datenbank einmal — ein Wechsel prüft neu.
+        key = (today, name, id(self.db_conn))
+        if self._missing_reminded_on == key:
+            return
+        start = today - timedelta(days=today.weekday() + 7)  # Montag der Vorwoche
+        n_days = (today - start).days + 1
+        data = compute_last_n_days_hours_by_project(self.db_conn, name, n=n_days, end_date=today)
+        hours = {iso: sum(h.values()) for iso, h in data}
+        absences = get_absences_for_range(self.db_conn, name, start, today)
+        first_day = get_first_event_date(self.db_conn, name)
+        missing = missing_workdays(hours, absences, cfg, start, today, first_day)
+        # Erst merken, wenn geprüft werden konnte — auch »nichts fehlt« gilt
+        # für den ganzen Tag (Nachtragen beseitigt die Meldung ohnehin).
+        self._missing_reminded_on = key
+        if not missing:
+            return
+        first = missing[0][0]
+
+        def _label(d) -> str:
+            return f"{_WEEKDAYS_DE[d.weekday()]} {d:%d.%m.}"
+
+        if len(missing) == 1:
+            if missing[0][1]:
+                message = f"Kein Eintrag am {_label(first)} - wohl vergessen?"
+            else:
+                message = f"Kein Eintrag am {_label(first)} - vergessen oder abwesend?"
+            action = ("Ansehen", lambda: self._show_missing_day(first, month=False))
+        else:
+            mid = sum(1 for _d, m in missing if m)
+            message = f"{len(missing)} Arbeitstage ohne Eintrag, zuerst {_label(first)}"
+            if mid:
+                message += " - wohl vergessen?"
+            action = ("Im Monat zeigen", lambda: self._show_missing_day(first, month=True))
+        self._notify(message, action=action)
+        self.write(
+            "Ohne Eintrag: "
+            + ", ".join(_label(d) + (" (mitten in der Woche)" if m else "") for d, m in missing)
+            + " - Zeit nachtragen (Strg+Umschalt+N) oder Abwesenheit eintragen (Rechtsklick auf den Tag)."
+        )
+
+    def _show_missing_day(self, d, month: bool) -> None:
+        """Statusleisten-Link: Tag ohne Eintrag zeigen (Tagesliste bzw. Monat)."""
+        self.set_view_date(d)
+        if month:
+            self._show_month_view()
+        else:
+            self._show_day_view()
+
+    def _on_status_link(self) -> None:
+        """Klick auf den Statusleisten-Link: Rückgängig hat Vorrang, sonst die Aktion."""
+        if self._undo_action is not None:
+            self._undo_last()
+            return
+        action = self._status_action
+        if action is None:
+            return
+        self._clear_status_info()
+        try:
+            action[1]()
+        except Exception:  # noqa: BLE001 — ein Hinweis-Link darf die App nie reißen
+            logger.exception("Statusleisten-Aktion fehlgeschlagen: %s", action[0])
 
     def _toggle_transferred_shortcut(self) -> None:
         """Strg+G: »übertragen«-Häkchen togglen — identisch zum Checkbox-Klick.
@@ -3541,7 +3627,7 @@ class App:
         except Exception:  # noqa: BLE001 — Feedback ist Best-Effort
             pass
 
-    def _flash_status(self, message: str, undo=None, ms: int = 12000) -> None:
+    def _flash_status(self, message: str, undo=None, ms: int = 12000, action=None) -> None:
         """Zeigt eine Info in der Statusleiste — optional mit „Rückgängig".
 
         ``undo``: Callable, das die Aktion zurücknimmt; bleibt bis zur
@@ -3553,12 +3639,17 @@ class App:
         # Undo gilt nur für die zuletzt gemeldete Aktion, nur für dieselbe
         # DB-Verbindung und verfällt mit dem Statusleisten-Link.
         self._undo_action = (message, undo, self.db_conn) if undo is not None else None
+        self._status_action = action if undo is None else None
         try:
             text = " ".join(message.split())
             if len(text) > 70:
                 text = text[:67] + "..."
             self._status_info_label.config(text=text)
-            self._status_undo_link.config(text="Rückgängig (Strg+Z)" if undo is not None else "")
+            if undo is not None:
+                link = "Rückgängig (Strg+Z)"
+            else:
+                link = action[0] if action else ""
+            self._status_undo_link.config(text=link)
             if self._status_info_after_id is not None:
                 self.master.after_cancel(self._status_info_after_id)
             self._status_info_after_id = self.master.after(ms, self._clear_status_info)
@@ -3568,6 +3659,7 @@ class App:
     def _clear_status_info(self) -> None:
         self._status_info_after_id = None
         self._undo_action = None
+        self._status_action = None
         with contextlib.suppress(Exception):
             self._status_info_label.config(text="")
             self._status_undo_link.config(text="")

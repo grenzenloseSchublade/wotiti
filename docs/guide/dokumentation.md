@@ -134,6 +134,7 @@ Aus Stichpunkten („Login-Bug; Review PR 42") wird ein knapper, sachlicher Buch
 
 - **Kein Timer läuft**: im eingestellten Zeitfenster (Standard 08:00–18:00) an Tagen mit Sollzeit, wenn seit 10 min kein Timer lief, der Nutzer am Rechner aktiv ist und das Tagessoll noch nicht erreicht ist — höchstens alle 30 min. Hinweis in der Statusleiste, unter Windows blinkt zusätzlich die Taskleiste.
 - **Offene Übertragungen**: nach Ende des Zeitfensters einmal täglich (freitags für die ganze Woche), nur wenn etwas offen ist und kein Timer läuft.
+- **Arbeitstage ohne Eintrag**: einmal täglich prüft WoTITI die laufende und die vorige Woche bis gestern. Ein Arbeitstag ohne Zeit und ohne Abwesenheit wird gemeldet („Kein Eintrag am Mi 09.12. - wohl vergessen?"); liegt er mitten in der Woche (davor und danach gearbeitet), heißt es „wohl vergessen", am Wochenrand „vergessen oder abwesend?". Der Link **Ansehen** bzw. **Im Monat zeigen** springt zum Tag; dort Zeit nachtragen oder per Rechtsklick eine Abwesenheit eintragen. Tage vor dem allerersten Eintrag zählen nicht.
 - **Arbeitszeitgesetz** (passiv): die Tagesliste markiert Tage mit mehr als 10 h, zu wenig Pause (30/45 min ab 6/9 h; nur Lücken ≥ 15 min zählen) oder weniger als 11 h Ruhezeit zum Vortag. Nur Hinweis, keine Rechtsberatung; Grenzen in `config.json` (`arbzg_max_daily_hours`, `arbzg_rest_hours`).
 
 ### Tagesnotizen und Übertragen-Status
@@ -182,7 +183,7 @@ Erreichbar über Extras › Einstellungen. Fünf Reiter:
 
 | Reiter | Inhalt | Standard |
 |--------|--------|----------|
-| **Erfassung** | Standard-Benutzer, Standard-Projekt, Auto-Stop nach Inaktivität, Sollzeit Mo–So, Gleitzeit ab + Anfangssaldo, Erinnerungen, ArbZG-Hinweise, „Mit Windows starten" | Windows-Anmeldename · zuletzt genutztes Projekt · 60 min · 8 h Mo–Fr · an |
+| **Erfassung** | Standard-Benutzer, Standard-Projekt, Auto-Stop nach Inaktivität, Sollzeit Mo–So, Gleitzeit ab + Anfangssaldo, Erinnerungen (kein Timer, offene Übertragungen, Tage ohne Eintrag), ArbZG-Hinweise, „Mit Windows starten" | Windows-Anmeldename · zuletzt genutztes Projekt · 60 min · 8 h Mo–Fr · an |
 | **Anzeige** | Einträge chronologisch, Notizfeld max. Zeilen, Feiertags-Land/Bundesland, „Durchschnitte nur über Arbeitstage" (+ „Feiertage ebenfalls ausnehmen"), Dashboard-Port und -Farbschema | gruppiert · 4 · DE/NW · an · 8052 · Modern |
 | **Pomodoro** | Aktiv, Längen, „Lange Pause alle N Pomodoros", Auto-Fortsetzen, Sound (ausgegraut, solange Pomodoro aus ist) | aus |
 | **Übertragen & KI** | Rundung + Modus, Zeitformat, KI-Assistent (Anbieter, Modell, Adresse, Schlüssel, „Verbindung testen") | keine Rundung · 1:30 · KI aus |

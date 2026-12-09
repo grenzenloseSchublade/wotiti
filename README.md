@@ -278,6 +278,7 @@ Wichtige Konfigurationsschlüssel:
 - `backup_dir`, `backup_keep` – Tages-Backup (leer = `<DB-Ordner>/backups`)
 - `ai_enabled`, `ai_provider` (`anthropic`/`openai`/`compatible`/`local`), `ai_base_url`, `ai_model`, `ai_api_key` (DPAPI-verschlüsselt; Umgebungsvariable `WOTITI_AI_KEY` bzw. `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` hat Vorrang) – optionaler KI-Assistent
 - `balance_start_date`, `balance_start_hours` – Gleitzeit-Saldo ab Stichtag (leer = aus)
+- `remind_missing` – Erinnerung an Arbeitstage ohne Eintrag (laufende und vorige Woche)
 - `holiday_country`, `holiday_subdiv` – Land/Region für Feiertags-Erkennung (z. B. `DE` / `NW`)
 - `exclude_weekends_in_averages`, `include_holidays_in_exclusion`, `count_weekend_work` – Wochenend-/Feiertags-Filter für Statistiken
 - `entry_list_chronological` – Ereignisliste chronologisch statt nach Projekt gruppiert

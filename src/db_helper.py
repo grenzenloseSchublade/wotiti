@@ -440,6 +440,30 @@ def delete_absence(conn: sqlite3.Connection | None, user: str, date) -> bool:
     return replace_absences(conn, user, [_iso(date)], {})
 
 
+def get_first_event_date(conn: sqlite3.Connection | None, user: str):
+    """Datum des ersten erfassten Ereignisses von ``user`` (oder None).
+
+    Für die »fehlt«-Erinnerung: Tage vor dem ersten Eintrag sind kein
+    vergessener Eintrag (neuer Benutzer, frische Datenbank).
+    """
+    if not conn or not user:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT MIN(e.timestamp) FROM events e JOIN users u ON u.id = e.user_id WHERE u.name = ?",
+            (user,),
+        ).fetchone()
+    except sqlite3.Error:
+        logger.exception("Erstes Ereignis für %s nicht lesbar", user)
+        return None
+    if not row or not row[0]:
+        return None
+    try:
+        return datetime.strptime(str(row[0])[:10], DATE_FORMAT).date()
+    except ValueError:
+        return None
+
+
 def get_absences_for_range(
     conn: sqlite3.Connection | None, user: str, start, end, with_note: bool = False
 ) -> dict[str, tuple]:

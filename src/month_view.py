@@ -222,6 +222,41 @@ def compute_month(
     }
 
 
+def missing_workdays(
+    hours_by_day: dict[str, float],
+    absences: dict,
+    cfg: dict,
+    start: date,
+    today: date,
+    first_day: date | None = None,
+) -> list[tuple[date, bool]]:
+    """Vergangene Arbeitstage ``start..gestern`` ohne Eintrag und ohne Abwesenheit.
+
+    ``hours_by_day``: ``{iso: Stunden}`` (darf heute enthalten — zählt als
+    »später gearbeitet«). Tage vor ``first_day`` (erster Eintrag überhaupt)
+    zählen nicht. Liefert ``[(tag, mitten_in_der_woche)]``: mitten in der Woche
+    heißt, dass in derselben ISO-Woche davor UND danach gearbeitet wurde —
+    dann ist »vergessen« sehr wahrscheinlich (kein Brückentag/Kurzurlaub).
+    """
+    worked = {date.fromisoformat(iso) for iso, h in hours_by_day.items() if h > 0}
+    out: list[tuple[date, bool]] = []
+    d = start
+    while d < today:
+        iso = d.isoformat()
+        if (
+            (first_day is None or d >= first_day)
+            and target_hours_for(d, cfg) > 0
+            and hours_by_day.get(iso, 0.0) <= 0
+            and not absences.get(iso)
+        ):
+            week = d.isocalendar()[:2]
+            same_week = [w for w in worked if w.isocalendar()[:2] == week and w <= today]
+            midweek = any(w < d for w in same_week) and any(w > d for w in same_week)
+            out.append((d, midweek))
+        d += timedelta(days=1)
+    return out
+
+
 def parse_balance_start(cfg: dict) -> date | None:
     """Startdatum des Gleitzeit-Saldos aus der Config (``""`` = aus)."""
     raw = str(cfg.get("balance_start_date", "") or "").strip()

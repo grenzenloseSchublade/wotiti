@@ -419,6 +419,7 @@ class SettingsDialog:
         remind_no_timer_var = BooleanVar(value=bool(self.app.config.get("remind_no_timer", True)))
         remind_window_var = StringVar(value=str(self.app.config.get("remind_window", "08:00-18:00")))
         remind_transfer_var = BooleanVar(value=bool(self.app.config.get("remind_transfer", True)))
+        remind_missing_var = BooleanVar(value=bool(self.app.config.get("remind_missing", True)))
         arbzg_var = BooleanVar(value=bool(self.app.config.get("arbzg_hints", True)))
         Checkbutton(
             remind_frame, text="Erinnern, wenn kein Timer läuft, zwischen", variable=remind_no_timer_var, **chk
@@ -430,10 +431,19 @@ class SettingsDialog:
             variable=remind_transfer_var,
             **chk,
         ).grid(row=1, column=0, columnspan=2, sticky="w")
+        missing_cb = Checkbutton(
+            remind_frame, text="An Arbeitstage ohne Eintrag erinnern", variable=remind_missing_var, **chk
+        )
+        missing_cb.grid(row=2, column=0, columnspan=2, sticky="w")
+        _ToolTip(
+            missing_cb,
+            "Einmal täglich: vergangene Arbeitstage (diese und letzte Woche) ohne Zeit\n"
+            "und ohne Abwesenheit - meist ein vergessener Eintrag.",
+        )
         arbzg_cb = Checkbutton(
             remind_frame, text="Arbeitszeitgesetz-Hinweise in der Tagesliste", variable=arbzg_var, **chk
         )
-        arbzg_cb.grid(row=2, column=0, columnspan=2, sticky="w")
+        arbzg_cb.grid(row=3, column=0, columnspan=2, sticky="w")
         _ToolTip(
             arbzg_cb,
             f"Markiert Tage mit mehr als {self.app.config.get('arbzg_max_daily_hours', 10)} h, "
@@ -443,7 +453,7 @@ class SettingsDialog:
         autostart_var = BooleanVar(value=get_autostart())
         if autostart_supported():
             Checkbutton(remind_frame, text="Mit Windows starten", variable=autostart_var, **chk).grid(
-                row=3, column=0, columnspan=2, sticky="w"
+                row=4, column=0, columnspan=2, sticky="w"
             )
 
         # ════════════════ Reiter »Anzeige« ════════════════
@@ -1225,6 +1235,7 @@ class SettingsDialog:
                 "remind_no_timer": bool(remind_no_timer_var.get()),
                 "remind_window": remind_window,
                 "remind_transfer": bool(remind_transfer_var.get()),
+                "remind_missing": bool(remind_missing_var.get()),
                 "arbzg_hints": bool(arbzg_var.get()),
                 "transfer_round_minutes": next((m for m, t in _round_labels.items() if t == round_combo.get()), 0),
                 "transfer_round_mode": next(
