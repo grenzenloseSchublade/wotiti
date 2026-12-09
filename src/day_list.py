@@ -513,6 +513,8 @@ class DayListView:
                 state="disabled" if is_live else "normal",
                 command=lambda s=session: app._delete_session_with_undo(s),
             )
+        menu.add_separator()
+        menu.add_command(label="Abwesenheit eintragen...", command=lambda: app.open_absence_dialog())
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:

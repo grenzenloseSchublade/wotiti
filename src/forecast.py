@@ -9,9 +9,11 @@ Methode (bewusst einfach und erklärbar):
   dieses Wochentags. Ausgeschlossen werden:
 
   - Feiertage (laut Feiertags-Region der Einstellungen),
-  - Arbeitstage (Soll > 0) mit 0 h — das sind Urlaub/Krankheit/Gleittage;
-    sie würden den Median sonst nach unten ziehen, obwohl die Prognose für
-    einen *gearbeiteten* Tag gelten soll.
+  - Tage mit eingetragener Abwesenheit (Urlaub/Krank/Frei, auch halbe Tage),
+  - Arbeitstage (Soll > 0) mit 0 h **ohne** Abwesenheit — das ist vergessene
+    Erfassung (unbekannte Daten), kein Urlaub. Sie werden gezählt
+    (``forgotten``) und im Dialog als »n Tage ohne Eintrag ignoriert«
+    genannt.
 
   Tage mit Soll 0 (z. B. Sa/So) zählen dagegen **auch mit 0 h** — sonst
   würde ein einziger gearbeiteter Samstag zur Regel. Der Median ist damit
@@ -21,7 +23,9 @@ Methode (bewusst einfach und erklärbar):
 * Projekt-Aufteilung: Tagesprognose × mittlerer Anteil je Projekt an den
   belegten Stichtagen dieses Wochentags (beim Soll-Rückfall: Anteile über
   das ganze Fenster).
-* Feiertage in der Zielwoche: Prognose 0 h.
+* Feiertage und ganztägige Abwesenheiten in der Zielwoche: Prognose 0 h;
+  ein halber Abwesenheitstag halbiert die Prognose. Das Soll der Woche ist
+  um Urlaub/Krank gekürzt (``frei`` = Gleittag lässt das Soll stehen).
 * Aktuelle Woche: vergangene Tage zählen mit ihrem Ist, heute mit
   ``max(Ist, Prognose)``, kommende Tage mit der Prognose → erwartete
   Wochensumme und erwarteter Saldo gegen das Soll.
@@ -32,7 +36,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from statistics import median
 
-from utils import is_holiday, target_hours_for
+from utils import absence_label, effective_day_target, is_holiday, target_hours_for
 
 WINDOW_WEEKS = 8
 MIN_SAMPLES = 3
@@ -78,9 +82,19 @@ def _mean_shares(days: list[dict[str, float]]) -> dict[str, float]:
 
 
 def weekday_stats(
-    history: dict[date, dict[str, float]], cfg: dict, today: date, weeks: int = WINDOW_WEEKS
+    history: dict[date, dict[str, float]],
+    cfg: dict,
+    today: date,
+    weeks: int = WINDOW_WEEKS,
+    absences: dict[str, tuple] | None = None,
 ) -> list[dict]:
-    """Je Wochentag: ``{expected, shares, samples, method}`` aus dem Fenster."""
+    """Je Wochentag: ``{expected, shares, samples, method, forgotten}`` aus dem Fenster.
+
+    ``absences``: ``{YYYY-MM-DD: (kind, fraction, ...)}`` — solche Tage fallen
+    aus der Stichprobe. ``forgotten``: Arbeitstage mit 0 h ohne Abwesenheit
+    (ebenfalls ausgeschlossen, aber gezählt).
+    """
+    absences = absences or {}
     window_end = week_monday(today)  # exklusiv: laufende Woche zählt nicht
     window_start = window_end - timedelta(weeks=weeks)
     window = {d: h for d, h in history.items() if window_start <= d < window_end}
@@ -89,12 +103,14 @@ def weekday_stats(
     for wd in range(7):
         totals: list[float] = []
         sample_days: list[dict[str, float]] = []
+        forgotten = 0
         for d, hours in sorted(window.items()):
-            if d.weekday() != wd or _is_holiday(d, cfg):
+            if d.weekday() != wd or _is_holiday(d, cfg) or d.isoformat() in absences:
                 continue
             total = sum(hours.values())
             if total <= 0 and target_hours_for(d, cfg) > 0:
-                continue  # Urlaub/Krankheit: Arbeitstag ohne Zeiten
+                forgotten += 1  # Arbeitstag ohne Zeit und ohne Abwesenheit: vergessen
+                continue
             totals.append(total)
             sample_days.append(hours)
         if len(totals) >= MIN_SAMPLES:
@@ -104,10 +120,19 @@ def weekday_stats(
                     "shares": _mean_shares(sample_days) or overall_shares,
                     "samples": len(totals),
                     "method": "median",
+                    "forgotten": forgotten,
                 }
             )
         else:
-            stats.append({"expected": None, "shares": overall_shares, "samples": len(totals), "method": "soll"})
+            stats.append(
+                {
+                    "expected": None,
+                    "shares": overall_shares,
+                    "samples": len(totals),
+                    "method": "soll",
+                    "forgotten": forgotten,
+                }
+            )
     return stats
 
 
@@ -122,37 +147,48 @@ def build_forecast(
     today: date,
     live: dict[str, float] | None = None,
     weeks: int = WINDOW_WEEKS,
+    absences: dict[str, tuple] | None = None,
 ) -> dict:
     """Prognose für die ISO-Woche ab ``monday``.
 
     ``history``: Ausgabe von :func:`load_history` (abgeschlossene Sessions).
     ``live``: optional laufender Anteil heute ``{Projekt: Stunden}``.
+    ``absences``: ``{YYYY-MM-DD: (kind, fraction, ...)}`` für Fenster und
+    Zielwoche (auch geplante, z. B. Urlaub nächste Woche).
 
     Rückgabe::
 
         {monday, days: [{date, weekday, expected, by_project, samples, method,
-          target, actual, actual_by_project, holiday, past, is_today}],
-         samples, target_total, expected_total, actual_so_far, projected_total,
-         saldo, by_project, current, enough_data}
+          target, actual, actual_by_project, holiday, absence, past, is_today}],
+         samples, forgotten, target_total, expected_total, actual_so_far,
+         projected_total, saldo, by_project, current, enough_data}
 
-    ``expected_total`` = reine Prognose der ganzen Woche; ``projected_total`` =
-    Ist (Vergangenheit/heute) + Prognose der restlichen Tage — das ist die
-    »erwartete« Wochensumme; ``saldo`` = ``projected_total - target_total``.
+    ``method``: ``median`` / ``soll`` (zu wenig Daten) / ``feiertag`` /
+    ``abwesend`` (ganztägige Abwesenheit). ``target`` ist das um Urlaub/Krank
+    gekürzte Soll. ``expected_total`` = reine Prognose der ganzen Woche;
+    ``projected_total`` = Ist (Vergangenheit/heute) + Prognose der restlichen
+    Tage — das ist die »erwartete« Wochensumme; ``saldo`` =
+    ``projected_total - target_total``.
     """
-    stats = weekday_stats(history, cfg, today, weeks)
+    absences = absences or {}
+    stats = weekday_stats(history, cfg, today, weeks, absences)
     live = live or {}
     days = []
     for wd in range(7):
         d = monday + timedelta(days=wd)
         st = stats[wd]
-        target = target_hours_for(d, cfg)
+        absence = absences.get(d.isoformat())
+        frac = min(1.0, float(absence[1])) if absence else 0.0
+        target = effective_day_target(d, cfg, absence)
         holiday = _is_holiday(d, cfg)
         if holiday:
             expected, method = 0.0, "feiertag"
+        elif frac >= 1.0:
+            expected, method = 0.0, "abwesend"
         elif st["method"] == "median":
-            expected, method = st["expected"], "median"
+            expected, method = st["expected"] * (1.0 - frac), "median"
         else:
-            expected, method = target, "soll"
+            expected, method = target_hours_for(d, cfg) * (1.0 - frac), "soll"
         by_project = _split(expected, st["shares"])
         past = d < today
         is_today = d == today
@@ -176,6 +212,7 @@ def build_forecast(
                 "actual": actual,
                 "actual_by_project": actual_by_project,
                 "holiday": holiday,
+                "absence": absence,
                 "past": past,
                 "is_today": is_today,
             }
@@ -207,6 +244,7 @@ def build_forecast(
         "monday": monday,
         "days": days,
         "samples": sum(st["samples"] for st in stats),
+        "forgotten": sum(st["forgotten"] for st in stats),
         "target_total": target_total,
         "expected_total": sum(day["expected"] for day in days),
         "actual_so_far": sum(day["actual"] or 0.0 for day in days),
@@ -257,6 +295,14 @@ def _h(hours: float) -> str:
     return f"{hours:.1f}".replace(".", ",") + " h"
 
 
+def _plan_day(day: dict) -> str:
+    if day["holiday"]:
+        return "Feiertag"
+    if day["method"] == "abwesend":
+        return absence_label(day["absence"])
+    return _h(day["expected"])
+
+
 def build_plan_prompt(
     fc: dict,
     averages: dict[str, float],
@@ -281,11 +327,7 @@ def build_plan_prompt(
             lines.append("Bereits erfasst: " + ", ".join(f"{WEEKDAYS[d['weekday']]} {_h(d['actual'])}" for d in done))
     lines.append(
         "Prognose je Tag: "
-        + ", ".join(
-            f"{WEEKDAYS[d['weekday']]} {'Feiertag' if d['holiday'] else _h(d['expected'])}"
-            for d in shown
-            if d["actual"] is None or d["is_today"]
-        )
+        + ", ".join(f"{WEEKDAYS[d['weekday']]} {_plan_day(d)}" for d in shown if d["actual"] is None or d["is_today"])
     )
     projects = list(fc["by_project"].items())[:top]
     if projects:

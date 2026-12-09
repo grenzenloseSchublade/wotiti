@@ -651,6 +651,39 @@ def target_hours_for(d, cfg: dict) -> float:
     return hours
 
 
+ABSENCE_LABELS = {"urlaub": "Urlaub", "krank": "Krank", "frei": "Frei"}
+
+
+def effective_day_target(d, cfg: dict, absence=None) -> float:
+    """Tagessoll unter Berücksichtigung einer Abwesenheit ``(kind, fraction)``.
+
+    - ``urlaub``/``krank``: Soll sinkt um den Anteil (ganzer Tag → 0, halber → ½).
+    - ``frei`` (Gleitzeittag/Überstundenabbau): Soll bleibt — der Saldo sinkt,
+      der Tag gilt aber nicht als »fehlt«.
+    - Feiertage bleiben Soll 0 (:func:`target_hours_for`).
+    """
+    target = target_hours_for(d, cfg)
+    if absence and target > 0 and absence[0] in ("urlaub", "krank"):
+        return target * max(0.0, 1.0 - float(absence[1]))
+    return target
+
+
+def absence_label(absence) -> str:
+    """``"Urlaub"`` bzw. ``"½ Urlaub"`` für ``(kind, fraction)``; leer ohne Abwesenheit."""
+    if not absence:
+        return ""
+    label = ABSENCE_LABELS.get(absence[0], absence[0])
+    return f"½ {label}" if float(absence[1]) < 1.0 else label
+
+
+def fmt_days(n: float) -> str:
+    """``1 Tag`` / ``2,5 Tage`` / ``½ Tag`` (deutsches Komma)."""
+    if n == 0.5:
+        return "½ Tag"
+    text = f"{n:g}".replace(".", ",")
+    return f"{text} Tag" if n == 1 else f"{text} Tage"
+
+
 # Bundesländer für die Feiertags-Region (Anzeige in den Einstellungen).
 DE_SUBDIVISIONS = {
     "BW": "Baden-Württemberg",

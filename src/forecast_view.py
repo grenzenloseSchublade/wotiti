@@ -18,8 +18,9 @@ from tkinter import BooleanVar, Button, Checkbutton, Frame, Label, Text, Topleve
 
 import ai_assist
 import forecast
+from db_helper import get_absences_for_range
 from ui_widgets import _ToolTip, resolve_project_color
-from utils import fmt_hours_hm
+from utils import absence_label, fmt_hours_hm
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,12 @@ class ForecastDialog:
         today = datetime.now().date()
         self.history = forecast.load_history(app.db_conn, name, today)
         monday = forecast.week_monday(today) + timedelta(weeks=self.offset)
-        return forecast.build_forecast(self.history, app.config, monday, today, live=live_hours_today(app))
+        # Abwesenheiten für Fenster + Zielwoche (auch geplanter Urlaub) — ein Query.
+        first = forecast.history_days(today)[0]
+        absences = get_absences_for_range(app.db_conn, name, first, monday + timedelta(days=6))
+        return forecast.build_forecast(
+            self.history, app.config, monday, today, live=live_hours_today(app), absences=absences
+        )
 
     def render(self) -> None:
         for frame in (self._table, self._projects):
@@ -158,17 +164,21 @@ class ForecastDialog:
             Label(self._table, text=ist, bg=_BG, fg=fg, font=bold).grid(row=row, column=1, sticky="e", padx=6)
             if day["holiday"]:
                 prog = "Feiertag"
+            elif day["method"] == "abwesend":
+                prog = absence_label(day["absence"])
             elif day["past"]:
                 prog = ""  # vorbei: Ist zählt
             else:
                 prog = _hm(day["expected"]) + ("*" if day["method"] == "soll" else "")
             p = Label(self._table, text=prog, bg=_BG, fg="#000080" if not day["holiday"] else fg, font=bold)
             p.grid(row=row, column=2, sticky="e", padx=6)
+            # Halber Abwesenheitstag: Prognose halbiert (Hinweis im Tooltip).
+            half = f"\n{absence_label(day['absence'])}: Prognose halbiert" if day["absence"] else ""
             if day["method"] == "median":
                 n_samples += day["samples"]
-                _ToolTip(p, f"Median aus {day['samples']} {forecast.WEEKDAYS[day['weekday']]}-Tagen")
+                _ToolTip(p, f"Median aus {day['samples']} {forecast.WEEKDAYS[day['weekday']]}-Tagen{half}")
             elif day["method"] == "soll":
-                _ToolTip(p, f"Zu wenig Daten ({day['samples']} Tage) — Soll als Schätzung")
+                _ToolTip(p, f"Zu wenig Daten ({day['samples']} Tage) — Soll als Schätzung{half}")
             Label(self._table, text=_hm(day["target"]), bg=_BG, fg=fg, font=bold).grid(
                 row=row, column=3, sticky="e", padx=6
             )
@@ -200,13 +210,18 @@ class ForecastDialog:
         ]
         self._sum.config(text="Woche: " + " · ".join(parts), fg="#008000" if round(saldo * 60) >= 0 else "#B00020")
         if fc["enough_data"]:
-            note = f"Median der letzten {forecast.WINDOW_WEEKS} Wochen, {n_samples} Tage (ohne Feiertage/Urlaub)."
+            note = (
+                f"Median der letzten {forecast.WINDOW_WEEKS} Wochen, {n_samples} Tage (ohne Feiertage/Abwesenheiten)."
+            )
         else:
             note = "Zu wenig Daten — Prognose = Soll."
         if any(d["method"] == "soll" for d in fc["days"]) and fc["enough_data"]:
             note += "  * = zu wenig Daten, Soll angenommen."
         if fc["current"] and live_hours_today(self.app):
             note += "  Laufende Sitzung ist enthalten."
+        if fc["forgotten"]:
+            n = fc["forgotten"]
+            note += f"\n{n} {'Tag' if n == 1 else 'Tage'} ohne Eintrag ignoriert (weder Zeit noch Abwesenheit)."
         self._note.config(text=note)
 
         ai_on = bool(self.app.config.get("ai_enabled"))
