@@ -27,7 +27,7 @@ git tag v<VERSION>
 git push origin v<VERSION>
 ```
 
-Der Workflow `.github/workflows/release.yml` baut die Windows- und Linux-ZIPs (`wotiti_<VERSION_US>-win-x64.zip`, `wotiti_<VERSION_US>-linux-x64.zip`, z. B. `wotiti_2_6_0-win-x64.zip`) mit `build_windows.ps1` bzw. `build.sh` auf sauberen Runnern (Python 3.12) und legt das Release mit den Notizen an. Fehlt `.github/release-notes/v<VERSION>.md`, bricht der Workflow ab. Manuell nachbauen: Actions → Release → „Run workflow" mit dem vorhandenen Tag.
+Der Workflow `.github/workflows/release.yml` baut die Windows- und Linux-ZIPs (`wotiti_<VERSION_US>-win-x64.zip`, `wotiti_<VERSION_US>-linux-x64.zip`, z. B. `wotiti_2_6_1-win-x64.zip`) mit `build_windows.ps1` bzw. `build.sh` auf sauberen Runnern (Python 3.12) und legt das Release mit den Notizen an. Fehlt `.github/release-notes/v<VERSION>.md`, bricht der Workflow ab. Manuell nachbauen: Actions → Release → „Run workflow" mit dem vorhandenen Tag.
 
 Läuft der Workflow für ein bestehendes Release erneut, werden nur die ZIPs ersetzt — die Release-Notizen bleiben unverändert. Geänderte Notizen nachziehen mit:
 
@@ -68,8 +68,8 @@ Erwartetes Ergebnis: ein lauffähiger Ordner unter `dist/wotiti` (inkl. `data/` 
 Linux-Artefakt zippen (Version einmal setzen, an `version` in `pyproject.toml` angleichen):
 
 ```bash
-VERSION=2.6.0
-VERSION_US=${VERSION//./_}   # für Dateinamen: 2.6.0 → 2_6_0
+VERSION=2.6.1
+VERSION_US=${VERSION//./_}   # für Dateinamen: 2.6.1 → 2_6_1
 
 # Aus dist/ heraus zippen: das ZIP enthält dann (wie im Release-Workflow) den Ordner wotiti/
 (cd dist && zip -r "wotiti_${VERSION_US}-linux-x64.zip" wotiti)
@@ -96,8 +96,8 @@ Erwartetes Ergebnis: ein lauffähiger Ordner unter `dist\wotiti`.
 Version einmal setzen (an `version` in `pyproject.toml` angleichen):
 
 ```powershell
-$version = "2.6.0"
-$versionUs = $version -replace '\.', '_'   # für Dateinamen: 2.6.0 → 2_6_0
+$version = "2.6.1"
+$versionUs = $version -replace '\.', '_'   # für Dateinamen: 2.6.1 → 2_6_1
 
 Compress-Archive -Path dist\wotiti -DestinationPath "dist\wotiti_${versionUs}-win-x64.zip"
 ```
@@ -108,7 +108,7 @@ Optional prüfen:
 Get-Item "dist\wotiti_${versionUs}-win-x64.zip"
 ```
 
-Hinweis: Für ein gemeinsames Release werden zwei Dateien benötigt (`<VERSION>` steht für die Version mit Unterstrichen, z. B. `2_6_0`):
+Hinweis: Für ein gemeinsames Release werden zwei Dateien benötigt (`<VERSION>` steht für die Version mit Unterstrichen, z. B. `2_6_1`):
 
 - `dist/wotiti_<VERSION>-linux-x64.zip`
 - `dist/wotiti_<VERSION>-win-x64.zip`
@@ -120,7 +120,7 @@ Wenn beide Builds auf unterschiedlichen Rechnern erstellt werden, eine der ZIP-D
 Auf deinem Entwicklungsrechner:
 
 ```bash
-VERSION=2.6.0   # falls noch nicht gesetzt (siehe Schritt 1)
+VERSION=2.6.1   # falls noch nicht gesetzt (siehe Schritt 1)
 
 git status
 git add -A
@@ -140,7 +140,7 @@ Hinweis: Ersetze `main` und `VERSION` durch deinen tatsächlichen Branch/Version
 Wenn beide ZIP-Dateien lokal vorliegen:
 
 ```bash
-VERSION=2.6.0   # falls noch nicht gesetzt (siehe Schritt 1)
+VERSION=2.6.1   # falls noch nicht gesetzt (siehe Schritt 1)
 VERSION_US=${VERSION//./_}
 
 gh release create "v${VERSION}" \
@@ -163,8 +163,8 @@ Wenn ZIP-Dateien noch nicht auf dem Rechner liegen, zuerst übertragen (SCP, Clo
 1. Repository auf GitHub öffnen.
 2. Rechts in der Seitenleiste auf „Releases" klicken.
 3. „Draft a new release" wählen.
-4. Tag auswählen oder neu anlegen (z. B. `v2.6.0` — aktuelle Version einsetzen).
-5. Release-Titel vergeben (z. B. `WoTiTi v2.6.0`).
+4. Tag auswählen oder neu anlegen (z. B. `v2.6.1` — aktuelle Version einsetzen).
+5. Release-Titel vergeben (z. B. `WoTiTi v2.6.1`).
 6. Notizen aus `.github/release-notes/v<VERSION>.md` eintragen.
 7. Unter „Attach binaries" beide Dateien hochladen:
 	- `wotiti_<VERSION>-win-x64.zip`
@@ -239,6 +239,7 @@ Nutze das für große Binärdateien (ZIP, EXE, Installer):
 3. Linux-Build erstellt und `wotiti_<VERSION>-linux-x64.zip` erzeugt.
 4. Windows-Build erstellt und `wotiti_<VERSION>-win-x64.zip` erzeugt.
 5. Beide ZIPs getestet (Start, Datenpfade, Assets, Update mit kopiertem `data`-Ordner).
-6. Commit + Tag + Push ausgeführt.
-7. GitHub Release inkl. beider Assets veröffentlicht.
-8. Kurzer Smoke-Test beider Downloads aus dem Release-Tab.
+6. Direktlinks auf die ZIPs in `README.md`, `docs/index.md` und `docs/installation/index.md` auf die neue Version gesetzt.
+7. Commit + Tag + Push ausgeführt.
+8. GitHub Release inkl. beider Assets veröffentlicht.
+9. Kurzer Smoke-Test beider Downloads aus dem Release-Tab.

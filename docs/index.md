@@ -67,8 +67,9 @@ Siehe [Dokumentation](guide/dokumentation.md) für die vollständige Funktionsre
 ### Option 1: Download (einfachste Variante)
 
 Lade die neueste **vorgebaute Version** von der **[Release-Seite](https://github.com/grenzenloseSchublade/wotiti/releases/latest)** herunter:
-- **Windows x64**: `wotiti_<version>-win-x64.zip` (z. B. `wotiti_2_6_0-win-x64.zip`)
-- **Linux x64**: `wotiti_<version>-linux-x64.zip`
+- **Windows x64**: [wotiti_2_6_1-win-x64.zip](https://github.com/grenzenloseSchublade/wotiti/releases/download/v2.6.1/wotiti_2_6_1-win-x64.zip)
+- **Linux x64**: [wotiti_2_6_1-linux-x64.zip](https://github.com/grenzenloseSchublade/wotiti/releases/download/v2.6.1/wotiti_2_6_1-linux-x64.zip)
+- Was ist neu: [Release-Notizen v2.6.1](https://github.com/grenzenloseSchublade/wotiti/releases/tag/v2.6.1)
 
 Entpacken → im Ordner `wotiti` die `wotiti.exe` (Linux: `./wotiti`) starten. Fertig.
 

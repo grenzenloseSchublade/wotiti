@@ -45,7 +45,7 @@ WoTiTi ist eine lokal ausführbare Desktop-Anwendung zur Erfassung von Arbeitsze
 ### Vorgebaute Binärdatei (einfachste Methode)
 
 **[Neueste Version herunterladen](https://github.com/grenzenloseSchublade/wotiti/releases/latest)**  
-Dort liegen die ZIP-Pakete für Windows x64 und Linux x64 (`wotiti_<version>-win-x64.zip` bzw. `wotiti_<version>-linux-x64.zip`, z. B. `wotiti_2_6_0-win-x64.zip`).
+Direkt zur aktuellen Version **v2.6.1**: [Windows x64 (ZIP)](https://github.com/grenzenloseSchublade/wotiti/releases/download/v2.6.1/wotiti_2_6_1-win-x64.zip) · [Linux x64 (ZIP)](https://github.com/grenzenloseSchublade/wotiti/releases/download/v2.6.1/wotiti_2_6_1-linux-x64.zip) · [Release-Notizen](https://github.com/grenzenloseSchublade/wotiti/releases/tag/v2.6.1)
 
 Entpacken → im Ordner `wotiti` die `wotiti.exe` (Linux: `./wotiti`) starten. Fertig!
 

@@ -31,15 +31,15 @@ Die **einfachste und schnellste** Variante – keine Installation nötig.
 
 Alle Pakete liegen unter **[GitHub Releases → neueste Version](https://github.com/grenzenloseSchublade/wotiti/releases/latest)**. Die Dateinamen enthalten die Versionsnummer:
 
-- Windows: `wotiti_<version>-win-x64.zip` (z. B. `wotiti_2_6_0-win-x64.zip`)
-- Linux: `wotiti_<version>-linux-x64.zip`
+- Windows: `wotiti_<version>-win-x64.zip` – aktuell [wotiti_2_6_1-win-x64.zip](https://github.com/grenzenloseSchublade/wotiti/releases/download/v2.6.1/wotiti_2_6_1-win-x64.zip)
+- Linux: `wotiti_<version>-linux-x64.zip` – aktuell [wotiti_2_6_1-linux-x64.zip](https://github.com/grenzenloseSchublade/wotiti/releases/download/v2.6.1/wotiti_2_6_1-linux-x64.zip)
 
 Jedes ZIP enthält einen Ordner `wotiti` mit dem Programm, dem Datenordner `data` (leere Datenbank, Beispieldaten, Sounds) und Hilfsskripten unter `tools`.
 
 ### Windows (x64)
 
 1. `wotiti_<version>-win-x64.zip` von der [Release-Seite](https://github.com/grenzenloseSchublade/wotiti/releases/latest) herunterladen
-2. In einen eigenen Ordner entpacken (Explorer: Rechtsklick → „Alle extrahieren...“), z. B. nach `C:\Users\<Name>\wotiti_2_6_0`
+2. In einen eigenen Ordner entpacken (Explorer: Rechtsklick → „Alle extrahieren...“), z. B. nach `C:\Users\<Name>\wotiti_2_6_1`
 3. Im Ordner `wotiti` auf `wotiti.exe` doppelklicken
 4. Windows-SmartScreen-Warnung? → „Weitere Informationen“ → „Trotzdem ausführen“
 
@@ -51,8 +51,8 @@ Jedes ZIP enthält einen Ordner `wotiti` mit dem Programm, dem Datenordner `data
 1. `wotiti_<version>-linux-x64.zip` von der [Release-Seite](https://github.com/grenzenloseSchublade/wotiti/releases/latest) herunterladen
 2. Entpacken und starten:
    ```bash
-   unzip wotiti_2_6_0-linux-x64.zip -d wotiti_2_6_0
-   cd wotiti_2_6_0/wotiti
+   unzip wotiti_2_6_1-linux-x64.zip -d wotiti_2_6_1
+   cd wotiti_2_6_1/wotiti
    ./wotiti
    ```
 
@@ -82,8 +82,8 @@ Das Release-ZIP enthält eine **leere** Datenbank. Deshalb nie über die alte In
 2. Den alten Ordner `data` **sichern** (z. B. als ZIP kopieren).
 3. Die neue Version in einen **neuen Ordner** entpacken (siehe [Option 1](#vorgebaute-binaerdatei)).
 4. Den alten Ordner `data` in den neuen Ordner `wotiti` kopieren und die vorhandenen Dateien ersetzen.
-5. Die neue Version starten. Sie nutzt automatisch die Datenbank im **neuen** Ordner und stellt einen vorhandenen Eintrag „Mit Windows starten“ auf die neue `wotiti.exe` um. Zur Kontrolle: **Extras → Einstellungen... → Daten → „Aktive Datenbank“**.
-6. Nur bei Updates von Versionen vor v2.6.0 mit einer Datenbank, die bewusst im `data`-Ordner einer **anderen** Installation liegt: diese über **Datei → Datenbank laden...** erneut wählen.
+5. Die neue Version starten. Ab v2.6.1 nutzt sie automatisch die Datenbank im **neuen** Ordner und stellt einen vorhandenen Eintrag „Mit Windows starten“ auf die neue `wotiti.exe` um. Zur Kontrolle: **Extras → Einstellungen... → Daten → „Aktive Datenbank“**.
+6. Nur bei Updates von Versionen vor v2.6.1 mit einer Datenbank, die bewusst im `data`-Ordner einer **anderen** Installation liegt: diese über **Datei → Datenbank laden...** erneut wählen.
 7. Läuft alles, kann der alte Ordner gelöscht werden.
 
 !!! tip "Datenbank außerhalb des Programmordners"
