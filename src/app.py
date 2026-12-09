@@ -107,6 +107,7 @@ from utils import (
     PATH_TO_SOUNDS,
     clamp_note,
     effective_day_target,
+    elapsed_seconds,
     fmt_hours_hm,
     load_config,
     note_word_count,
@@ -935,6 +936,7 @@ class App:
 
         # Session protection: ask before closing with active session
         master.protocol("WM_DELETE_WINDOW", self._on_closing)
+        self._install_session_end_handler()
 
         # "+"-Button-Sichtbarkeit initial setzen: das Datumsfeld startet mit
         # heute — ohne diesen Aufruf bliebe der Button (grid_remove beim
@@ -1434,10 +1436,17 @@ class App:
         ``ask=False``: nicht-interaktiver Shutdown (SIGTERM/SIGINT, Logout) —
         es erscheinen keine Dialoge, Sessions werden bestmöglich gestoppt.
         """
+        if self._closing:
+            return  # idempotent: z. B. Abmelden während des Schließen-Dialogs
         # Getippte, noch nicht gespeicherte Notiz sichern, bevor irgendetwas
         # anderes passiert (auch bei Abbruch des Dialogs kein Verlust).
         self._flush_pending_note()
         active = [k for k, v in self.session_active.items() if v]
+        # Nicht-interaktiv (Abmelden/Herunterfahren/Signal): war das System
+        # länger als die Idle-Schwelle unbenutzt, wie beim Idle-Auto-Stop
+        # rückdatieren — sonst Stop = jetzt (None). Vor _finish_break
+        # ermitteln, das den Timer-Zustand zurücksetzt.
+        stop_ts = None if ask or self._break_active else self._shutdown_stop_timestamp()
 
         if ask and (self._break_active or active):
             msg_parts = []
@@ -1449,6 +1458,10 @@ class App:
             msg_parts.append("Alles beenden und App schlie\u00dfen?")
             if not messagebox.askyesno("Aktive Arbeit", "\n".join(msg_parts)):
                 return  # User cancelled
+            if self._closing:
+                # Während der Rückfrage hat Windows-Abmelden die App bereits
+                # beendet (WM_SAVE_YOURSELF im Dialog-Eventloop).
+                return
 
         if self._break_active:
             self._finish_break(play_sound=False, bring_to_front=False, auto_resume=False)
@@ -1465,8 +1478,7 @@ class App:
         active = [k for k, v in self.session_active.items() if v]
         stops_ok = True
         for n, p in active:
-            date = datetime.today().strftime(UI_DATE_FORMAT)
-            if not log_stop(project=p, name=n, date=date, conn=self.db_conn):
+            if not log_stop(project=p, name=n, timestamp=stop_ts, conn=self.db_conn):
                 stops_ok = False
                 logger.error("Stop beim Beenden fehlgeschlagen: user=%s, project=%s", n, p)
         # Ohne diese Rückfrage ginge die Session-Zeit still verloren: der
@@ -1501,6 +1513,47 @@ class App:
             with contextlib.suppress(Exception):
                 self._mini_toplevel.destroy()
         self.master.destroy()
+
+    def _shutdown_stop_timestamp(self) -> datetime | None:
+        """Stop-Zeitpunkt beim nicht-interaktiven Beenden; ``None`` = jetzt.
+
+        Nur rückdatiert, wenn das System bereits länger als
+        ``idle_timeout_minutes`` unbenutzt war (Nutzer längst weg, z. B.
+        nächtlicher Update-Neustart) — gleiche Regel wie der Idle-Auto-Stop.
+        """
+        if self.idle_timeout_minutes <= 0 or not self.timer_running:
+            return None
+        idle = get_idle_seconds()
+        if idle is None or idle < self.idle_timeout_minutes * 60:
+            return None
+        return self._idle_backdated_stop(idle)
+
+    def _install_session_end_handler(self) -> None:
+        """Windows-Abmelden/Herunterfahren abfangen (nur win32).
+
+        Tk übersetzt ``WM_QUERYENDSESSION`` unter Windows in das
+        Fensterprotokoll ``WM_SAVE_YOURSELF`` (tkWinWm.c, seit Tk 8.4.13) und
+        ruft den Handler SYNCHRON in der Nachrichtenbehandlung auf — danach
+        beendet Windows den Prozess. Ohne Handler bliebe die laufende Session
+        offen. Ein GUI-Prozess ohne Konsole bekommt dabei kein Signal
+        (CTRL_LOGOFF/SHUTDOWN_EVENT gibt es nur für Konsolen-Prozesse).
+        Unter X11 bedeutet WM_SAVE_YOURSELF dagegen nur „Zustand sichern"
+        (Checkpoint) — dort würde ein Beenden stören, daher nur Windows.
+        """
+        if sys.platform == "win32":
+            self.master.protocol("WM_SAVE_YOURSELF", self.shutdown_from_session_end)
+
+    def shutdown_from_session_end(self):
+        """Windows-Abmelden/Herunterfahren: alles sichern und sofort beenden.
+
+        Läuft synchron während ``WM_QUERYENDSESSION`` — daher kein
+        ``after()``, keine Dialoge; idempotent (Windows schickt die Nachricht an
+        jedes Toplevel-Fenster).
+        """
+        if self._closing:
+            return
+        logger.info("Windows-Abmeldung/Herunterfahren — Sessions werden gestoppt.")
+        self._on_closing(ask=False)
 
     def shutdown_from_signal(self):
         """Sauberer Stop-Pfad für SIGTERM/SIGINT (siehe main.py).
@@ -3071,7 +3124,7 @@ class App:
                 preview.config(text=str(e).split(" (")[0], fg="#B00020")
                 return
             if st and en:
-                mins = int((en - st).total_seconds() // 60)
+                mins = int(elapsed_seconds(st, en) // 60)
                 extra = " (Ende am Folgetag)" if crosses else ""
                 preview.config(
                     text=f"= {st:%H:%M}–{en:%H:%M} · {mins // 60}:{mins % 60:02d} h{extra}",
@@ -3798,7 +3851,7 @@ class App:
         def _emit(user, project, start, stop):
             s_ts = start[2] if start else None
             e_ts = stop[2] if stop else None
-            dur_h = (e_ts - s_ts).total_seconds() / 3600.0 if (s_ts and e_ts) else None
+            dur_h = elapsed_seconds(s_ts, e_ts) / 3600.0 if (s_ts and e_ts) else None
             sessions.append(
                 {
                     "user": user,
@@ -3918,6 +3971,11 @@ class App:
         start_ts = session.get("start_ts")
         stop_ts = session.get("stop_ts")
         orig_iso = session.get("date_iso")
+        if session.get("from_prev") and start_ts:
+            # Mitternachts-Session vom Folgetag aus geöffnet: der Editor
+            # arbeitet auf dem Starttag (Datumsfeld) — sonst wanderten Notiz/✓
+            # des Folgetags beim Speichern fälschlich auf den Starttag.
+            orig_iso = start_ts.strftime(DATE_FORMAT)
 
         # Laufende Session bestimmen. Wichtig: Seit das FIFO-Pairing mehrere
         # offene Zeilen je (user, project) liefern kann (verwaiste Starts), darf
@@ -4385,7 +4443,7 @@ class App:
                     messagebox.showerror("Fehler", "Startzeit konnte nicht gespeichert werden.", parent=win)
                     return
                 # Live-Anzeige mitziehen: elapsed = now - timer_start_time + gespeicherte Tagesdauer.
-                shift = (new_start - start_ts).total_seconds()
+                shift = elapsed_seconds(start_ts, new_start)
                 if self.timer_start_time:
                     self.timer_start_time += shift
                 if self._session_started_ts:
@@ -4680,11 +4738,7 @@ class App:
             return
         if idle >= self.idle_timeout_minutes * 60:
             mins = int(idle // 60)
-            # Rückdatieren auf den Beginn der Inaktivität; nie vor den
-            # Session-Start (Clamp gegen Idle-Zähler-Artefakte nach Resume).
-            stop_ts = datetime.now() - timedelta(seconds=idle)
-            if self._session_started_ts > 0:
-                stop_ts = max(stop_ts, datetime.fromtimestamp(self._session_started_ts))
+            stop_ts = self._idle_backdated_stop(idle)
             logger.info(
                 "Auto-Stop: System seit ~%s min inaktiv — Session wird gestoppt (Stop rückdatiert auf %s).",
                 mins,
@@ -4700,6 +4754,19 @@ class App:
             self.timer_subtitle_label.config(
                 text=f"Automatisch gestoppt (Inaktivität ~{mins} min, Stop {stop_ts:%H:%M})", fg="#B58900"
             )
+
+    def _idle_backdated_stop(self, idle: float) -> datetime:
+        """Stop-Zeitpunkt, rückdatiert auf den Beginn von ``idle`` Sekunden Inaktivität.
+
+        Über Epoch-Sekunden statt ``datetime.now() - timedelta``: naiv
+        gerechnet läge der Stop nach einer Zeitumstellung während der
+        Inaktivität eine Stunde daneben. Nie vor den Session-Start (Clamp
+        gegen Idle-Zähler-Artefakte nach Resume).
+        """
+        stop_ts = datetime.fromtimestamp(time.time() - idle)
+        if self._session_started_ts > 0:
+            stop_ts = max(stop_ts, datetime.fromtimestamp(self._session_started_ts))
+        return stop_ts
 
     def update_timer(self, duration):
         """Update the timer label with the daily elapsed time."""

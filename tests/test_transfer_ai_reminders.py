@@ -78,6 +78,15 @@ def test_arbzg_hints_quiet_for_normal_day():
     assert arbzg_hints([(d.replace(hour=8), d.replace(hour=14))]) == []
 
 
+def test_arbzg_rest_counts_from_end_of_midnight_carry_over():
+    """Ragt Arbeit aus dem Vortag herein (Block ab 00:00 = prev_last_stop),
+    zählt die Ruhezeit ab dem Ende dieses Blocks — auch wenn eine direkt
+    anschließende Session ihn verlängert."""
+    d = datetime(2026, 1, 5)
+    ivs = [(d, d.replace(hour=2)), (d.replace(hour=2), d.replace(hour=5)), (d.replace(hour=9), d.replace(hour=10))]
+    assert any("Ruhezeit 4:00 < 11 h" in h for h in arbzg_hints(ivs, prev_last_stop=d))
+
+
 def test_validate_config_new_keys():
     cfg = _validate_config(
         {

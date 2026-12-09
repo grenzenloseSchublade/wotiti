@@ -253,6 +253,24 @@ def is_non_workday(d, *, country: str = "DE", subdiv: str | None = None, include
     return is_weekend(d) or (include_holidays and is_holiday(d, country=country, subdiv=subdiv))
 
 
+def elapsed_seconds(start: datetime, stop: datetime) -> float:
+    """Echt vergangene Sekunden zwischen zwei **naiven Ortszeit**-Zeitstempeln.
+
+    Die DB speichert Wanduhr-Zeit ohne Zeitzone. Naive Subtraktion
+    (``stop - start``) ignoriert die Zeitumstellung: 01:30–03:30 am Tag der
+    Sommerzeit-Umstellung (Uhr 02→03) dauert real 1 h, am Tag der Rückstellung
+    (Uhr 03→02) real 3 h — naiv wären es jeweils 2 h. ``datetime.timestamp()``
+    rechnet naive Werte über die lokale Zeitzone in Epoch-Sekunden um
+    (mehrdeutige Rückstell-Stunde: erste Variante, ``fold=0``). Fallback auf
+    die naive Differenz, falls die Plattform den Wert nicht umrechnen kann
+    (Windows: Zeitpunkte vor 1970).
+    """
+    try:
+        return stop.timestamp() - start.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return (stop - start).total_seconds()
+
+
 def fmt_hours_hm(hours: float) -> str:
     """Dezimalstunden als **H:MM**-Text (echte Minuten, 60 min = 1 h).
 
@@ -727,10 +745,10 @@ def arbzg_hints(
             merged[-1][1] = max(merged[-1][1], e)
         else:
             merged.append([s, e])
-    worked_h = sum((e - s).total_seconds() for s, e in merged) / 3600
+    worked_h = sum(elapsed_seconds(s, e) for s, e in merged) / 3600
     breaks_min = sum(
         gap
-        for gap in ((merged[i + 1][0] - merged[i][1]).total_seconds() / 60 for i in range(len(merged) - 1))
+        for gap in (elapsed_seconds(merged[i][1], merged[i + 1][0]) / 60 for i in range(len(merged) - 1))
         if gap >= 15
     )
     hints: list[str] = []
@@ -740,9 +758,19 @@ def arbzg_hints(
     if need and breaks_min < need:
         hints.append(f"Pause {int(breaks_min)} von {need} min")
     if prev_last_stop is not None and rest_hours > 0:
-        rest = (merged[0][0] - prev_last_stop).total_seconds() / 3600
-        if 0 <= rest < rest_hours:
-            hints.append(f"Ruhezeit {fmt_hours_hm(rest).removesuffix(' h')} < {rest_hours:g} h")
+        # Ruhezeit = Lücke zwischen letztem Arbeitsende und dem ersten Block,
+        # der DANACH beginnt. Blöcke, die vor/an ``prev_last_stop`` beginnen
+        # (am Anzeigetag zugeschnittene Mitternachts-Session ab 00:00),
+        # verlängern das Arbeitsende statt als „Arbeitsbeginn" zu zählen.
+        last_end = prev_last_stop
+        for s, e in merged:
+            if s <= last_end:
+                last_end = max(last_end, e)
+                continue
+            rest = elapsed_seconds(last_end, s) / 3600
+            if rest < rest_hours:
+                hints.append(f"Ruhezeit {fmt_hours_hm(rest).removesuffix(' h')} < {rest_hours:g} h")
+            break
     return hints
 
 
