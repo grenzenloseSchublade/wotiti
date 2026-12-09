@@ -49,7 +49,7 @@ Dort liegen die ZIP-Pakete für Windows x64 und Linux x64 (`wotiti_<version>-win
 
 Entpacken → im Ordner `wotiti` die `wotiti.exe` (Linux: `./wotiti`) starten. Fertig!
 
-**Update:** Neue Version in einen **neuen** Ordner entpacken (nie über die alte Installation — das ZIP enthält eine leere Datenbank), WoTiTi beenden und den alten Ordner `data` (Datenbank, `config.json`, Backups) in den neuen kopieren — vorher sichern. Den Prüfschritt nach dem ersten Start beschreibt die [Installationshilfe → Update](https://grenzenloseSchublade.github.io/wotiti/installation/#update).
+**Update:** Neue Version in einen **neuen** Ordner entpacken (nie über die alte Installation — das ZIP enthält eine leere Datenbank), WoTiTi beenden und den alten Ordner `data` (Datenbank, `config.json`, Backups) in den neuen kopieren — vorher sichern. Datenbankpfad und Autostart stellt WoTiTi beim ersten Start selbst um; Details in der [Installationshilfe → Update](https://grenzenloseSchublade.github.io/wotiti/installation/#update).
 
 ### Aus Quellcode
 
@@ -281,7 +281,7 @@ Die Laufzeitkonfiguration wird in `data/config.json` gespeichert (Standardwerte 
 
 Wichtige Konfigurationsschlüssel:
 
-- `database_path` – aktive Datenbank (absoluter Pfad)
+- `database_path` – aktive Datenbank (relativ zu `data/`, wenn sie dort liegt, sonst absolut)
 - `default_user`, `default_project` – Standardbenutzer (Default: Windows-Anmeldename) / -projekt (`""` = zuletzt genutztes, gemerkt in `last_project`)
 - `dashboard_port` – Port des Insights-Dashboards (bei Konflikt werden Folgeports probiert)
 - `theme` – Farbschema des Dashboards (`Modern` / `Synthwave`)
@@ -321,4 +321,4 @@ Wichtige Konfigurationsschlüssel:
 
 ## Lizenz
 
-Dieses Projekt ist unter der MIT-Lizenz lizenziert.
+Dieses Projekt ist unter der [MIT-Lizenz](LICENSE) lizenziert.
